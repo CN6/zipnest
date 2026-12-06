@@ -50,10 +50,12 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 
+use crate::user_choice_latest::LatestPlan;
+
 /// Constant baked into Windows' own hash algorithm. Firefox ships the same
 /// string, derived from PS-SFTA: "There isn't any known way of deriving it, so
 /// we assume this constant value."
-const USER_EXPERIENCE: &str =
+pub(crate) const USER_EXPERIENCE: &str =
     "User Choice set via Windows User Experience {D18B6DD5-6124-4341-9318-804003BAFA0B}";
 
 /// One minute in `FILETIME` units (100 ns ticks). The hash truncates the key's
@@ -171,7 +173,7 @@ fn word_swap(v: u32) -> u32 {
 }
 
 /// Standard base64 with padding — `CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF`.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] =
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -198,7 +200,7 @@ fn base64(bytes: &[u8]) -> String {
 
 /// MD5 (RFC 1321). Hand-rolled so the crate keeps its zero-dependency manifest;
 /// correctness is pinned by the live-machine vectors in the tests below.
-fn md5(input: &[u8]) -> [u8; 16] {
+pub(crate) fn md5(input: &[u8]) -> [u8; 16] {
     const S: [u32; 64] = [
         7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
         9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6,
@@ -337,10 +339,23 @@ mod win32 {
         fn SHChangeNotify(event: i32, flags: u32, item1: *const core::ffi::c_void, item2: *const core::ffi::c_void);
     }
 
+    #[link(name = "shlwapi")]
+    extern "system" {
+        fn AssocQueryStringW(
+            flags: u32,
+            str_type: u32,
+            assoc: *const u16,
+            extra: *const u16,
+            out: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentProcess() -> Handle;
         fn LocalFree(mem: Handle) -> Handle;
+        fn CloseHandle(handle: Handle) -> i32;
     }
 
     #[derive(Clone, Copy, Default)]
@@ -355,6 +370,7 @@ mod win32 {
         }
     }
 
+    #[derive(Clone, Copy)]
     #[repr(C)]
     struct SidAndAttributes {
         sid: Handle,
@@ -389,34 +405,41 @@ mod win32 {
             if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
                 return None;
             }
-            let mut needed: u32 = 0;
-            GetTokenInformation(token, TOKEN_USER, std::ptr::null_mut(), 0, &mut needed);
-            if needed == 0 {
-                return None;
-            }
-            let mut buf = vec![0u8; needed as usize];
-            if GetTokenInformation(
-                token,
-                TOKEN_USER,
-                buf.as_mut_ptr() as *mut core::ffi::c_void,
-                needed,
-                &mut needed,
-            ) == 0
-            {
-                return None;
-            }
-            let user = buf.as_ptr() as *const SidAndAttributes;
-            let mut raw: *mut u16 = std::ptr::null_mut();
-            if ConvertSidToStringSidW((*user).sid, &mut raw) == 0 {
-                return None;
-            }
-            let mut len = 0usize;
-            while *raw.add(len) != 0 {
-                len += 1;
-            }
-            let out = String::from_utf16_lossy(std::slice::from_raw_parts(raw, len));
-            LocalFree(raw as Handle);
-            Some(out)
+            let result = (|| {
+                let mut needed: u32 = 0;
+                GetTokenInformation(token, TOKEN_USER, std::ptr::null_mut(), 0, &mut needed);
+                if needed == 0 {
+                    return None;
+                }
+                let mut buf = vec![0u8; needed as usize];
+                if GetTokenInformation(
+                    token,
+                    TOKEN_USER,
+                    buf.as_mut_ptr() as *mut core::ffi::c_void,
+                    needed,
+                    &mut needed,
+                ) == 0
+                {
+                    return None;
+                }
+                // The buffer is byte-aligned; the token user structure is not
+                // guaranteed to be, so it is read unaligned.
+                let user: SidAndAttributes =
+                    std::ptr::read_unaligned(buf.as_ptr() as *const SidAndAttributes);
+                let mut raw: *mut u16 = std::ptr::null_mut();
+                if ConvertSidToStringSidW(user.sid, &mut raw) == 0 {
+                    return None;
+                }
+                let mut len = 0usize;
+                while *raw.add(len) != 0 {
+                    len += 1;
+                }
+                let out = String::from_utf16_lossy(std::slice::from_raw_parts(raw, len));
+                LocalFree(raw as Handle);
+                Some(out)
+            })();
+            CloseHandle(token);
+            result
         }
     }
 
@@ -607,17 +630,88 @@ mod win32 {
         const SHCNF_IDLIST: u32 = 0x0000;
         unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) }
     }
+
+    /// The ProgID the shell actually resolves for `ext` right now.
+    ///
+    /// This is the one signal that cannot be fooled by our own writes: on
+    /// 24H2+ the shell may ignore a classic `UserChoice` that reads back
+    /// perfectly, and only this query (or a double-click) reveals it. `None`
+    /// means the query API itself could not answer — not "no handler".
+    pub fn query_prog_id(ext: &str) -> Option<String> {
+        const ASSOCSTR_PROGID: u32 = 20;
+        const S_FALSE: i32 = 1;
+        // A too-small non-NULL buffer is reported as ERROR_INSUFFICIENT_BUFFER
+        // (S_FALSE is only used when pszOut itself is NULL).
+        const INSUFFICIENT_BUFFER: i32 = 0x8007_007A_u32 as i32;
+        let assoc = wide(&dotted_extension(ext));
+        let mut size: u32 = 256;
+        for _ in 0..2 {
+            let mut buffer = vec![0u16; size as usize];
+            let rc = unsafe {
+                AssocQueryStringW(
+                    0,
+                    ASSOCSTR_PROGID,
+                    assoc.as_ptr(),
+                    std::ptr::null(),
+                    buffer.as_mut_ptr(),
+                    &mut size,
+                )
+            };
+            if rc == 0 {
+                let len = buffer.iter().position(|&unit| unit == 0).unwrap_or(buffer.len());
+                return Some(String::from_utf16_lossy(&buffer[..len]));
+            }
+            if rc != S_FALSE && rc != INSUFFICIENT_BUFFER {
+                return None;
+            }
+            // Either way `size` now holds the required character count.
+        }
+        None
+    }
 }
 
 /// Which handler Windows currently has recorded for an extension.
+///
+/// `UserChoiceLatest` wins when present: once `HashVersion` is 1 that is the
+/// store Explorer reads, and on machines that still honour the classic key it
+/// holds the same choice anyway (ZipNest writes both).
 pub fn recorded_handler(ext: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        win32::get_string(&format!("{}\\UserChoice", file_exts_path(ext)), "ProgId")
+        let parent = file_exts_path(ext);
+        win32::get_string(&format!("{parent}\\UserChoiceLatest\\ProgId"), "ProgId")
+            .or_else(|| win32::get_string(&format!("{parent}\\UserChoice"), "ProgId"))
     }
     #[cfg(not(windows))]
     {
         let _ = ext;
+        None
+    }
+}
+
+/// The ProgID the shell resolves for an extension right now, or `None` when
+/// the query API cannot answer. Used both to verify a claim and to report the
+/// honest status in Settings.
+pub fn effective_prog_id(ext: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        win32::query_prog_id(ext)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ext;
+        None
+    }
+}
+
+/// The current user's SID (`S-1-5-...`), for the new-store hash inputs.
+pub fn current_sid() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win32::sid_string()
+    }
+    #[cfg(not(windows))]
+    {
         None
     }
 }
@@ -636,6 +730,26 @@ trait ChoiceReg {
     fn delete_subkey(&self, parent: &str, sub: &str) -> u32;
     fn last_write(&self, path: &str) -> Option<u64>;
     fn write_dword(&self, path: &str, name: &str, value: u32) -> Result<(), String>;
+    /// Whether the new store can be written here, and whether it is required.
+    fn latest_plan(&self, sid: &str) -> LatestPlan;
+    /// Write `UserChoiceLatest` for one extension and return its hash.
+    fn write_user_choice_latest(
+        &self,
+        parent: &str,
+        ext: &str,
+        prog_id: &str,
+        sid: &str,
+    ) -> Result<String, String>;
+    /// What the shell resolves for `ext`, or `None` if the query cannot answer.
+    fn effective_prog_id(&self, ext: &str) -> Option<String>;
+    /// Derive the new-store hash for `prog_id` at a given write time.
+    fn latest_hash(
+        &self,
+        ext: &str,
+        prog_id: &str,
+        sid: &str,
+        ticks: u64,
+    ) -> Result<String, String>;
 }
 
 /// What a protected key held before it was replaced.
@@ -643,12 +757,6 @@ trait ChoiceReg {
 struct ChoiceBackup {
     prog_id: Option<String>,
     hash: Option<String>,
-}
-
-impl ChoiceBackup {
-    fn is_empty(&self) -> bool {
-        self.prog_id.is_none() && self.hash.is_none()
-    }
 }
 
 /// `RegDeleteTreeW`/`RegDeleteKeyW` report "not there" separately; that is the
@@ -719,29 +827,87 @@ fn restore_user_choice(
     }
 }
 
-/// Put `UserChoiceLatest` back exactly as it was read.
+/// What the new store held before it was replaced.
 ///
-/// The store is undocumented and validated by Windows itself, so its values are
-/// restored verbatim instead of being recomputed.
-fn restore_latest(reg: &dyn ChoiceReg, parent: &str, backup: &ChoiceBackup) -> Result<(), String> {
+/// The hash lives on the `UserChoiceLatest` key itself; the handler lives in
+/// two places (the parent `ProgId` value and the child `ProgId\ProgId`), and
+/// the child key's write time is part of the hash input.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct LatestBackup {
+    parent_prog_id: Option<String>,
+    parent_hash: Option<String>,
+    child_prog_id: Option<String>,
+}
+
+impl LatestBackup {
+    fn is_empty(&self) -> bool {
+        self.parent_prog_id.is_none() && self.parent_hash.is_none() && self.child_prog_id.is_none()
+    }
+
+    fn prog_id(&self) -> Option<&str> {
+        self.child_prog_id.as_deref().or(self.parent_prog_id.as_deref())
+    }
+}
+
+/// Put `UserChoiceLatest` back for the handler the user had.
+///
+/// The old `Hash` cannot be copied back: it covers the `ProgId` subkey's own
+/// last-write time, and recreating that subkey gives it a new one. The ProgId
+/// is rewritten and the hash re-derived for the new timestamp by the same
+/// engine that writes it. If that derivation fails, the restore is reported
+/// as failed instead of leaving an entry Windows ignores while claiming the
+/// previous handler is back.
+fn restore_latest(
+    reg: &dyn ChoiceReg,
+    ext: &str,
+    sid: &str,
+    parent: &str,
+    backup: &LatestBackup,
+) -> Result<(), String> {
     if backup.is_empty() {
         return Ok(());
     }
-    let path = format!("{parent}\\UserChoiceLatest\\ProgId");
-    if let Some(value) = backup.prog_id.as_deref() {
-        reg.set_string(&path, "ProgId", value)
-            .map_err(|e| format!("cannot rewrite {path}\\ProgId: {e}"))?;
+    let base = format!("{parent}\\UserChoiceLatest");
+    let child = format!("{base}\\ProgId");
+    let Some(prog_id) = backup.prog_id() else {
+        return Err(format!("{base} recorded a Hash but no ProgId"));
+    };
+    reg.set_string(&child, "ProgId", prog_id)
+        .map_err(|e| format!("cannot rewrite {child}\\ProgId: {e}"))?;
+
+    let mut problems: Vec<String> = Vec::new();
+    if let Some(parent_prog_id) = backup.parent_prog_id.as_deref() {
+        if let Err(e) = reg.set_string(&base, "ProgId", parent_prog_id) {
+            problems.push(format!("cannot rewrite {base}\\ProgId: {e}"));
+        }
     }
-    if let Some(value) = backup.hash.as_deref() {
-        reg.set_string(&path, "Hash", value)
-            .map_err(|e| format!("cannot rewrite {path}\\Hash: {e}"))?;
+    if backup.parent_hash.is_some() {
+        match reg.last_write(&child) {
+            None => problems.push(format!(
+                "cannot read {child}'s write time to restore its hash"
+            )),
+            Some(ticks) => match reg.latest_hash(ext, prog_id, sid, ticks) {
+                Ok(hash) => {
+                    if let Err(e) = reg.set_string(&base, "Hash", &hash) {
+                        problems.push(format!("cannot rewrite {base}\\Hash: {e}"));
+                    }
+                }
+                Err(e) => problems.push(format!(
+                    "cannot recompute the {ext} UserChoiceLatest hash: {e}"
+                )),
+            },
+        }
     }
-    match (backup.prog_id.as_deref(), reg.get_string(&path, "ProgId")) {
-        (None, _) => Ok(()),
-        (Some(want), Some(now)) if now == want => Ok(()),
-        (Some(want), other) => Err(format!(
-            "{path}\\ProgId reads back as {other:?}, expected {want:?}"
+    match reg.get_string(&child, "ProgId") {
+        Some(now) if now == prog_id => {}
+        other => problems.push(format!(
+            "{child}\\ProgId reads back as {other:?}, expected {prog_id:?}"
         )),
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
     }
 }
 
@@ -756,7 +922,17 @@ fn claim_default_with(
 ) -> Result<String, String> {
     let parent = file_exts_path(ext);
     let choice = format!("{parent}\\UserChoice");
-    let latest = format!("{parent}\\UserChoiceLatest\\ProgId");
+    let latest_base = format!("{parent}\\UserChoiceLatest");
+    let latest_child = format!("{latest_base}\\ProgId");
+
+    // Decide about the new store before deleting anything: its canary reads
+    // the machine's existing entries and may find that Windows has rotated the
+    // scheme, in which case writing it would be a guess.
+    let plan = reg.latest_plan(sid);
+    // On a Skip, the existing new-store record may be the only one this build
+    // of Explorer obeys. It is left alone unless this claim can replace it
+    // with a validated record.
+    let writes_latest = !matches!(plan, LatestPlan::Skip(_));
 
     // Read before deleting: the delete is only safe because everything it
     // removes has been copied here first.
@@ -764,9 +940,10 @@ fn claim_default_with(
         prog_id: reg.get_string(&choice, "ProgId"),
         hash: reg.get_string(&choice, "Hash"),
     };
-    let latest_backup = ChoiceBackup {
-        prog_id: reg.get_string(&latest, "ProgId"),
-        hash: reg.get_string(&latest, "Hash"),
+    let latest_backup = LatestBackup {
+        parent_prog_id: reg.get_string(&latest_base, "ProgId"),
+        parent_hash: reg.get_string(&latest_base, "Hash"),
+        child_prog_id: reg.get_string(&latest_child, "ProgId"),
     };
 
     // Undo a half-finished claim. Half of a ProgId/Hash pair is worse than no
@@ -782,12 +959,16 @@ fn claim_default_with(
         if let Err(e) = restore_user_choice(reg, ext, sid, &parent, &backup) {
             problems.push(e);
         }
-        let rc = reg.delete_subkey(&parent, "UserChoiceLatest");
-        if !delete_left_nothing(rc) {
-            problems.push(format!("cannot clear {parent}\\UserChoiceLatest to undo ({rc})"));
-        }
-        if let Err(e) = restore_latest(reg, &parent, &latest_backup) {
-            problems.push(e);
+        if writes_latest {
+            let rc = reg.delete_subkey(&parent, "UserChoiceLatest");
+            if !delete_left_nothing(rc) {
+                problems.push(format!(
+                    "cannot clear {parent}\\UserChoiceLatest to undo ({rc})"
+                ));
+            }
+            if let Err(e) = restore_latest(reg, ext, sid, &parent, &latest_backup) {
+                problems.push(e);
+            }
         }
         if problems.is_empty() {
             format!("{why} (the previous handler was restored)")
@@ -807,13 +988,16 @@ fn claim_default_with(
             "cannot remove the existing {ext} default (RegDeleteTreeW -> {rc})"
         ));
     }
-    // A stale `UserChoiceLatest` (an undocumented second store some 26H1 builds
-    // add) is dropped so it cannot compete with the entry we write.
-    let rc = reg.delete_subkey(&parent, "UserChoiceLatest");
-    if !delete_left_nothing(rc) {
-        return Err(undo(format!(
-            "cannot remove the stale UserChoiceLatest for {ext} ({rc})"
-        )));
+    // A stale `UserChoiceLatest` is dropped before rewriting it, so nothing
+    // competes with the record below. On a Skip it is left untouched: it may
+    // be what this Explorer build uses, and this claim cannot replace it.
+    if writes_latest {
+        let rc = reg.delete_subkey(&parent, "UserChoiceLatest");
+        if !delete_left_nothing(rc) {
+            return Err(undo(format!(
+                "cannot remove the stale UserChoiceLatest for {ext} ({rc})"
+            )));
+        }
     }
 
     if let Err(e) = reg.set_string(&choice, "ProgId", exe_prog_id) {
@@ -842,6 +1026,43 @@ fn claim_default_with(
         }
         if derive_hash_with(reg, ext, sid, exe_prog_id, &choice) != hash {
             return Err(undo(format!("the hash written for {ext} did not verify")));
+        }
+    }
+
+    // The new store, when this machine can validate it. A failure here is not
+    // fatal by itself: whether the default actually changed is decided by the
+    // shell query below, not by reading back what we just wrote.
+    let mut latest_error: Option<String> = None;
+    if writes_latest {
+        if let Err(e) = reg.write_user_choice_latest(&parent, ext, exe_prog_id, sid) {
+            latest_error = Some(e);
+        }
+    }
+    match reg.effective_prog_id(ext) {
+        Some(resolved) if resolved.eq_ignore_ascii_case(exe_prog_id) => {}
+        Some(resolved) => {
+            let detail = match (&latest_error, &plan) {
+                (Some(e), _) => format!("; the new-store record could not be written: {e}"),
+                (None, LatestPlan::Skip(reason)) => {
+                    format!("; the new store was skipped: {reason}")
+                }
+                _ => String::new(),
+            };
+            return Err(undo(format!(
+                "Windows still resolves {ext} to {resolved} after the claim{detail}"
+            )));
+        }
+        None => {
+            // The query API is not answering (it is not available everywhere).
+            // If the store this machine needs could not be written either, the
+            // legacy self-check alone is not enough to call the claim a success.
+            if matches!(plan, LatestPlan::WriteRequired) {
+                if let Some(e) = latest_error {
+                    return Err(undo(format!(
+                        "writing the new-store record for {ext} failed ({e}) and the shell could not confirm the default"
+                    )));
+                }
+            }
         }
     }
 
@@ -877,6 +1098,48 @@ impl ChoiceReg for Registry {
     fn write_dword(&self, path: &str, name: &str, value: u32) -> Result<(), String> {
         win32::write_dword(path, name, value)
     }
+
+    fn latest_plan(&self, sid: &str) -> LatestPlan {
+        crate::user_choice_latest::plan(sid)
+    }
+
+    fn write_user_choice_latest(
+        &self,
+        parent: &str,
+        ext: &str,
+        prog_id: &str,
+        sid: &str,
+    ) -> Result<String, String> {
+        let prog_key = format!("{parent}\\UserChoiceLatest\\ProgId");
+        let latest = format!("{parent}\\UserChoiceLatest");
+        // The subkey's write time is an input to the hash, so it is created
+        // (with its ProgId) before the hash is computed.
+        self.set_string(&prog_key, "ProgId", prog_id)?;
+        let ticks = self
+            .last_write(&prog_key)
+            .ok_or_else(|| format!("cannot read the UserChoiceLatest write time for {ext}"))?;
+        let hash = crate::user_choice_latest::hash_for(ext, sid, prog_id, ticks)?;
+        self.set_string(&latest, "Hash", &hash)?;
+        self.set_string(&latest, "ProgId", prog_id)?;
+        Ok(hash)
+    }
+
+    fn effective_prog_id(&self, ext: &str) -> Option<String> {
+        // Tell Explorer the associations changed so its in-process cache, if
+        // any, does not answer with the pre-claim handler.
+        win32::notify_shell();
+        win32::query_prog_id(ext)
+    }
+
+    fn latest_hash(
+        &self,
+        ext: &str,
+        prog_id: &str,
+        sid: &str,
+        ticks: u64,
+    ) -> Result<String, String> {
+        crate::user_choice_latest::hash_for(ext, sid, prog_id, ticks)
+    }
 }
 
 /// Make ZipNest the default handler for one extension.
@@ -903,22 +1166,32 @@ pub fn claim_default(ext: &str, _prog_id: &str) -> Result<String, String> {
 
 /// Give an extension back, but only while ZipNest is what Windows has recorded:
 /// releasing must never clobber a handler the user picked later.
+///
+/// Returns whether a record was actually removed, so the caller can decide
+/// whether the shell needs an association-changed notification.
 #[cfg(windows)]
-pub fn release_default(ext: &str, exe_prog_id: &str) -> Result<(), String> {
+pub fn release_default(ext: &str, exe_prog_id: &str) -> Result<bool, String> {
     let parent = file_exts_path(ext);
-    if recorded_handler(ext).is_some_and(|p| p.eq_ignore_ascii_case(exe_prog_id)) {
+    // Each store is judged by its own ProgId. Asking a combined "which one is
+    // recorded" would let an entry in one store authorise deleting somebody
+    // else's choice from the other.
+    let mut removed = false;
+    let legacy = format!("{parent}\\UserChoice");
+    if win32::get_string(&legacy, "ProgId").is_some_and(|p| p.eq_ignore_ascii_case(exe_prog_id)) {
         win32::delete_subkey(&parent, "UserChoice");
+        removed = true;
     }
     let latest = format!("{parent}\\UserChoiceLatest\\ProgId");
     if win32::get_string(&latest, "ProgId").is_some_and(|p| p.eq_ignore_ascii_case(exe_prog_id)) {
         win32::delete_subkey(&parent, "UserChoiceLatest");
+        removed = true;
     }
-    Ok(())
+    Ok(removed)
 }
 
 #[cfg(not(windows))]
-pub fn release_default(_ext: &str, _prog_id: &str) -> Result<(), String> {
-    Ok(())
+pub fn release_default(_ext: &str, _prog_id: &str) -> Result<bool, String> {
+    Ok(false)
 }
 
 /// Tell Explorer the associations changed, so an open window stops using its
@@ -1123,6 +1396,10 @@ mod tests {
         /// stamps handed out before the stored one is used again
         stamp_script: std::cell::RefCell<std::collections::VecDeque<u64>>,
         clock: std::cell::Cell<u64>,
+        /// plan for the new store; `None` means "skip"
+        latest_plan: std::cell::RefCell<Option<LatestPlan>>,
+        /// what the shell query answers; `None` = the API cannot answer
+        effective: std::cell::RefCell<Option<String>>,
     }
 
     impl FakeHive {
@@ -1174,6 +1451,14 @@ mod tests {
         fn stamp_of(&self, path: &str) -> Option<u64> {
             self.stamps.borrow().get(path).copied()
         }
+
+        fn set_latest_plan(&self, plan: LatestPlan) {
+            *self.latest_plan.borrow_mut() = Some(plan);
+        }
+
+        fn set_effective(&self, prog_id: &str) {
+            *self.effective.borrow_mut() = Some(prog_id.to_string());
+        }
     }
 
     impl ChoiceReg for FakeHive {
@@ -1224,6 +1509,46 @@ mod tests {
         fn write_dword(&self, _path: &str, _name: &str, _value: u32) -> Result<(), String> {
             Ok(())
         }
+
+        fn latest_plan(&self, _sid: &str) -> LatestPlan {
+            self.latest_plan
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| LatestPlan::Skip("test hive".to_string()))
+        }
+
+        fn write_user_choice_latest(
+            &self,
+            parent: &str,
+            ext: &str,
+            prog_id: &str,
+            _sid: &str,
+        ) -> Result<String, String> {
+            let prog_key = format!("{parent}\\UserChoiceLatest\\ProgId");
+            let latest = format!("{parent}\\UserChoiceLatest");
+            self.set_string(&prog_key, "ProgId", prog_id)?;
+            let ticks = self
+                .last_write(&prog_key)
+                .ok_or_else(|| format!("no write time for {ext}"))?;
+            let hash = format!("latest-{ticks:x}");
+            self.set_string(&latest, "Hash", &hash)?;
+            self.set_string(&latest, "ProgId", prog_id)?;
+            Ok(hash)
+        }
+
+        fn effective_prog_id(&self, _ext: &str) -> Option<String> {
+            self.effective.borrow().clone()
+        }
+
+        fn latest_hash(
+            &self,
+            _ext: &str,
+            _prog_id: &str,
+            _sid: &str,
+            ticks: u64,
+        ) -> Result<String, String> {
+            Ok(format!("latest-{ticks:x}"))
+        }
     }
 
     fn ext_paths() -> (String, String, String) {
@@ -1231,6 +1556,15 @@ mod tests {
         let choice = format!("{parent}\\UserChoice");
         let latest = format!("{parent}\\UserChoiceLatest\\ProgId");
         (parent, choice, latest)
+    }
+
+    /// The new store's key (holding `Hash` and `ProgId`) and its `ProgId`
+    /// subkey (holding `ProgId`, whose write time the hash covers).
+    fn latest_paths() -> (String, String) {
+        let parent = file_exts_path(".zip");
+        let base = format!("{parent}\\UserChoiceLatest");
+        let child = format!("{base}\\ProgId");
+        (base, child)
     }
 
     /// The user had 7-Zip before; the new ProgId cannot be written. Their
@@ -1291,23 +1625,30 @@ mod tests {
     }
 
     /// `UserChoiceLatest` is a separate store and has to be restored too, or
-    /// the stale copy wins the next time Explorer looks.
+    /// the stale copy wins the next time Explorer looks. Its hash cannot be
+    /// copied back -- the recreated ProgId subkey has a new write time -- so
+    /// it is derived again, with the parent key's own values.
     #[test]
     fn a_failed_claim_restores_user_choice_latest_as_well() {
         let hive = FakeHive::new();
-        let (_, choice, latest) = ext_paths();
+        let (_, choice, _) = ext_paths();
+        let (base, child) = latest_paths();
         hive.seed(&choice, "ProgId", "7-Zip.zip");
-        hive.seed(&latest, "ProgId", "Old.Latest");
-        hive.seed(&latest, "Hash", "bGF0ZXN0");
+        hive.seed(&base, "ProgId", "Old.Latest");
+        hive.seed(&base, "Hash", "bGF0ZXN0");
+        hive.seed(&child, "ProgId", "Old.Latest");
+        hive.set_latest_plan(LatestPlan::WriteRequired);
         hive.fail_writes(&choice, "ProgId", 1);
 
         let err = claim_default_with(&hive, ".zip", "ZipNest.zip", SID).unwrap_err();
         assert!(err.contains("was restored"), "{err}");
 
-        assert_eq!(hive.read(&latest, "ProgId").as_deref(), Some("Old.Latest"));
-        // Restored verbatim: this store is undocumented and Windows validates
-        // it itself, so its hash is not ours to recompute.
-        assert_eq!(hive.read(&latest, "Hash").as_deref(), Some("bGF0ZXN0"));
+        assert_eq!(hive.read(&child, "ProgId").as_deref(), Some("Old.Latest"));
+        assert_eq!(hive.read(&base, "ProgId").as_deref(), Some("Old.Latest"));
+        // The old hash is stale for the recreated subkey; a fresh one is
+        // derived for the timestamp it now has.
+        let ticks = hive.stamp_of(&child).expect("a child write time");
+        assert_eq!(hive.read(&base, "Hash"), Some(format!("latest-{ticks:x}")));
     }
 
     /// When even the undo cannot write, the caller has to hear about it instead
@@ -1351,6 +1692,7 @@ mod tests {
         let (_, choice, latest) = ext_paths();
         hive.seed(&choice, "ProgId", "7-Zip.zip");
         hive.seed(&latest, "ProgId", "Old.Latest");
+        hive.set_latest_plan(LatestPlan::WriteRequired);
         hive.fail_delete("UserChoiceLatest");
 
         let err = claim_default_with(&hive, ".zip", "ZipNest.zip", SID).unwrap_err();
@@ -1381,6 +1723,132 @@ mod tests {
     fn a_first_claim_needs_no_backup() {
         let hive = FakeHive::new();
         let (_, choice, _) = ext_paths();
+
+        let hash = claim_default_with(&hive, ".zip", "ZipNest.zip", SID).expect("claim");
+
+        assert!(!hash.is_empty());
+        assert_eq!(hive.read(&choice, "ProgId").as_deref(), Some("ZipNest.zip"));
+    }
+
+    // -----------------------------------------------------------------------
+    // The new store (UserChoiceLatest) and the shell verdict
+    // -----------------------------------------------------------------------
+
+    /// When the machine can validate the new scheme, both stores are written:
+    /// the classic key for older builds, the new one for 24H2+.
+    #[test]
+    fn the_new_store_is_written_after_the_legacy_key() {
+        let hive = FakeHive::new();
+        let (parent, choice, latest) = ext_paths();
+        hive.set_latest_plan(LatestPlan::Write);
+
+        let hash = claim_default_with(&hive, ".zip", "ZipNest.zip", SID).expect("claim");
+
+        assert_eq!(hive.read(&choice, "ProgId").as_deref(), Some("ZipNest.zip"));
+        let latest_base = format!("{parent}\\UserChoiceLatest");
+        assert_eq!(
+            hive.read(&latest_base, "ProgId").as_deref(),
+            Some("ZipNest.zip")
+        );
+        // The hash covers the ProgId subkey's own write time, and the parent's
+        // values are written after it.
+        let child_ticks = hive.stamp_of(&latest).expect("a child write time");
+        assert_eq!(
+            hive.read(&latest_base, "Hash"),
+            Some(format!("latest-{child_ticks:x}"))
+        );
+        let legacy_ticks = hive.stamp_of(&choice).expect("a legacy write time");
+        assert_eq!(hash, user_choice_hash(".zip", SID, "ZipNest.zip", legacy_ticks));
+    }
+
+    /// Where the new store is required, failing to write it means the default
+    /// did not change: the old handler has to come back, both stores included.
+    #[test]
+    fn a_required_new_store_failure_restores_the_previous_handler() {
+        let hive = FakeHive::new();
+        let (_, choice, _) = ext_paths();
+        let (base, child) = latest_paths();
+        hive.seed(&choice, "ProgId", "7-Zip.zip");
+        hive.seed(&base, "ProgId", "Old.Latest");
+        hive.seed(&base, "Hash", "bGF0ZXN0");
+        hive.seed(&child, "ProgId", "Old.Latest");
+        hive.set_latest_plan(LatestPlan::WriteRequired);
+        hive.fail_writes(&child, "ProgId", 1);
+
+        let err = claim_default_with(&hive, ".zip", "ZipNest.zip", SID).unwrap_err();
+
+        assert!(err.contains("could not confirm"), "{err}");
+        assert!(err.contains("was restored"), "{err}");
+        assert_eq!(hive.read(&choice, "ProgId").as_deref(), Some("7-Zip.zip"));
+        assert_eq!(hive.read(&child, "ProgId").as_deref(), Some("Old.Latest"));
+        assert_eq!(hive.read(&base, "ProgId").as_deref(), Some("Old.Latest"));
+        let ticks = hive.stamp_of(&child).expect("a child write time");
+        assert_eq!(hive.read(&base, "Hash"), Some(format!("latest-{ticks:x}")));
+    }
+
+    /// When the algorithm cannot be validated here, the existing new-store
+    /// record may be the one Explorer obeys. The claim must not delete it, and
+    /// the undo must not touch it.
+    #[test]
+    fn a_skipped_new_store_is_left_untouched() {
+        let hive = FakeHive::new();
+        let (_, choice, _) = ext_paths();
+        let (base, child) = latest_paths();
+        hive.seed(&choice, "ProgId", "7-Zip.zip");
+        hive.seed(&base, "ProgId", "Old.Latest");
+        hive.seed(&base, "Hash", "bGF0ZXN0");
+        hive.seed(&child, "ProgId", "Old.Latest");
+        // Plan stays Skip (the fake's default).
+        let before = hive.stamp_of(&child);
+        hive.fail_writes(&choice, "ProgId", 1);
+
+        let err = claim_default_with(&hive, ".zip", "ZipNest.zip", SID).unwrap_err();
+
+        assert!(err.contains("was restored"), "{err}");
+        assert_eq!(hive.read(&base, "Hash").as_deref(), Some("bGF0ZXN0"));
+        assert_eq!(hive.read(&child, "ProgId").as_deref(), Some("Old.Latest"));
+        assert_eq!(hive.stamp_of(&child), before, "the store was not recreated");
+    }
+
+    /// A machine that still honours the classic key must not lose a working
+    /// claim because the optional future-proofing record failed to write.
+    #[test]
+    fn an_optional_new_store_failure_leaves_a_working_claim_alone() {
+        let hive = FakeHive::new();
+        let (_, choice, latest) = ext_paths();
+        hive.set_latest_plan(LatestPlan::Write);
+        hive.fail_writes(&latest, "ProgId", 1);
+
+        let hash = claim_default_with(&hive, ".zip", "ZipNest.zip", SID).expect("legacy carries it");
+
+        assert!(!hash.is_empty());
+        assert_eq!(hive.read(&choice, "ProgId").as_deref(), Some("ZipNest.zip"));
+    }
+
+    /// The verdict that matters: the shell still resolves the extension to
+    /// somebody else. Reading back the value we just wrote would say success;
+    /// this must not.
+    #[test]
+    fn a_shell_that_still_resolves_elsewhere_fails_the_claim() {
+        let hive = FakeHive::new();
+        let (_, choice, _) = ext_paths();
+        hive.seed(&choice, "ProgId", "7-Zip.zip");
+        hive.set_effective("Bandizip.zip");
+
+        let err = claim_default_with(&hive, ".zip", "ZipNest.zip", SID).unwrap_err();
+
+        assert!(err.contains("Bandizip.zip"), "{err}");
+        assert!(err.contains("was restored"), "{err}");
+        assert_eq!(hive.read(&choice, "ProgId").as_deref(), Some("7-Zip.zip"));
+    }
+
+    /// And when the shell agrees, the claim is confirmed even if the optional
+    /// new-store write was skipped.
+    #[test]
+    fn a_shell_that_agrees_confirms_the_claim() {
+        let hive = FakeHive::new();
+        let (_, choice, _) = ext_paths();
+        hive.set_effective("zipnest.ZIP");
 
         let hash = claim_default_with(&hive, ".zip", "ZipNest.zip", SID).expect("claim");
 

@@ -11,6 +11,7 @@ pub mod service;
 pub mod settings;
 pub mod shell;
 pub mod user_choice;
+pub mod user_choice_latest;
 
 pub use diagnostics::{mailto_url, Diagnostics};
 pub use error::IpcError;

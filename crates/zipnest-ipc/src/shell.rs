@@ -149,6 +149,23 @@ pub fn user_choice_blocks(ext: &str, user_choice: Option<&str>) -> bool {
     }
 }
 
+/// The handler a status row should report.
+///
+/// The shell query answers for every extension, including the ones Windows
+/// itself handles with a built-in (`.msi` → `Msi.Package`, `.cab` →
+/// `CABFolder`) and the ones ZipNest deliberately never claims. Those are not
+/// "blocked by another app": there is no user-chosen record to take over, and
+/// the Settings button could never clear such a line. Only an extension with an
+/// actual `UserChoice` / `UserChoiceLatest` record is classified by what the
+/// shell resolves for it.
+fn shell_choice(recorded: Option<String>, effective: Option<String>) -> Option<String> {
+    recorded.as_ref()?;
+    match effective {
+        Some(resolved) if !resolved.eq_ignore_ascii_case("unknown") => Some(resolved),
+        _ => recorded,
+    }
+}
+
 /// `"<exe>"` — quoted so a path with spaces still resolves.
 fn quoted(exe: &std::path::Path) -> String {
     format!("\"{}\"", exe.display())
@@ -327,14 +344,12 @@ pub fn release_defaults_for<'a>(exts: impl IntoIterator<Item = &'a str>) -> Vec<
     let mut released = false;
     for ext in exts {
         let pid = prog_id(ext);
-        // Ask first: `release_default` reports success even when it correctly
-        // decided to touch nothing, and the shell refresh below should only be
-        // sent when a record actually went away.
-        if crate::user_choice::recorded_handler(ext).is_some_and(|p| p.eq_ignore_ascii_case(&pid)) {
-            released = true;
-        }
-        if let Err(e) = crate::user_choice::release_default(ext, &pid) {
-            failures.push((ext.to_string(), e));
+        // `release_default` reports whether it actually removed a record, so
+        // the shell refresh below only fires when something changed.
+        match crate::user_choice::release_default(ext, &pid) {
+            Ok(true) => released = true,
+            Ok(false) => {}
+            Err(e) => failures.push((ext.to_string(), e)),
         }
     }
     if released {
@@ -887,7 +902,14 @@ impl AssocProbe for WindowsRegistry {
         }
         #[cfg(windows)]
         {
-            win32::read_sz(&user_choice_key(ext), Some("ProgId"))
+            // Ask the shell what it resolves — the only answer that stays true
+            // when `UserChoiceLatest` overrides the classic key — but only for
+            // extensions that have a user-chosen record at all; otherwise a
+            // Windows built-in handler would read as someone else's lock.
+            shell_choice(
+                crate::user_choice::recorded_handler(ext),
+                crate::user_choice::effective_prog_id(ext),
+            )
         }
     }
 
@@ -1274,6 +1296,31 @@ mod tests {
         assert!(!user_choice_blocks("rar", None));
     }
 
+    /// The shell query answers for built-in handlers too, but a built-in is
+    /// not a competing user choice: there is nothing for the takeover button
+    /// to fix, so it must not become a permanently blocked row.
+    #[test]
+    fn only_a_recorded_choice_is_classified_by_the_shell_verdict() {
+        assert_eq!(shell_choice(None, Some("Msi.Package".to_string())), None);
+        assert_eq!(shell_choice(None, Some("CABFolder".to_string())), None);
+        assert_eq!(shell_choice(None, None), None);
+        // A recorded choice is reported as what the shell actually resolves.
+        assert_eq!(
+            shell_choice(Some("Old.app".to_string()), Some("Other.app".to_string())).as_deref(),
+            Some("Other.app")
+        );
+        // If the query cannot answer, the record itself is the best evidence.
+        assert_eq!(
+            shell_choice(Some("ZipNest.zip".to_string()), None).as_deref(),
+            Some("ZipNest.zip")
+        );
+        // "Unknown" is the shell's name for "no handler", not an app.
+        assert_eq!(
+            shell_choice(Some("ZipNest.zip".to_string()), Some("Unknown".to_string())).as_deref(),
+            Some("ZipNest.zip")
+        );
+    }
+
     #[test]
     fn blocked_extensions_reports_the_locked_out_ones() {
         let probe = probe_with("Bandizip.zip", &["zip", "rar"]);
@@ -1330,14 +1377,75 @@ mod tests {
     fn claim_takes_over_a_scratch_extension() {
         let ext = "znprobe";
         let prog = super::prog_id(ext);
+        let foreign = "Foreign.znprobe";
+        // The product registers the ProgID before claiming it (Settings and
+        // the installer both do); the shell cannot resolve a claim for a
+        // ProgID that has no Classes registration and would answer "Unknown".
+        let command = r#""C:\Program Files\ZipNest\ZipNest.exe" "%1""#.to_string();
+        let mut register = Vec::new();
+        for pid in [prog.as_str(), foreign] {
+            register.push(RegOp::set(
+                format!(r"HKCU\Software\Classes\{pid}"),
+                None,
+                format!("ZipNest {ext} archive"),
+            ));
+            register.push(RegOp::set(
+                format!(r"HKCU\Software\Classes\{pid}\shell\open\command"),
+                None,
+                command.clone(),
+            ));
+        }
+        register.push(RegOp::set(
+            format!(r"HKCU\Software\Classes\.{ext}"),
+            None,
+            foreign.to_string(),
+        ));
+        super::WindowsRegistry.run(&register).expect("register");
+        assert_eq!(
+            crate::user_choice::effective_prog_id(ext).as_deref(),
+            Some(foreign)
+        );
+
+        // Claim for a foreign ProgID first, then for ours: the shell verdict
+        // must change inside this same process, or the post-write check is
+        // reading a stale cache and would lie in the product.
+        let foreign_hash = crate::user_choice::claim_default(ext, foreign).expect("foreign claim");
+        println!("  foreign hash: {foreign_hash}");
+        assert_eq!(
+            crate::user_choice::effective_prog_id(ext).as_deref(),
+            Some(foreign)
+        );
+
         let hash = crate::user_choice::claim_default(ext, &prog).expect("claim");
         println!("  hash: {hash}");
+        // The claim is confirmed by what the shell resolves, not by our
+        // read-back of the store we wrote.
+        assert_eq!(
+            crate::user_choice::effective_prog_id(ext).as_deref(),
+            Some(prog.as_str())
+        );
         assert_eq!(
             crate::user_choice::recorded_handler(ext).as_deref(),
             Some(prog.as_str())
         );
+
         crate::user_choice::release_default(ext, &prog).expect("release");
         assert!(crate::user_choice::recorded_handler(ext).is_none());
+
+        let cleanup = vec![
+            RegOp::DeleteValueIfEquals {
+                key: format!(r"HKCU\Software\Classes\.{ext}"),
+                name: None,
+                expect: prog.clone(),
+            },
+            RegOp::DeleteKey {
+                key: format!(r"HKCU\Software\Classes\{prog}"),
+            },
+            RegOp::DeleteKey {
+                key: format!(r"HKCU\Software\Classes\{foreign}"),
+            },
+        ];
+        super::WindowsRegistry.run(&cleanup).expect("unregister");
     }
 }
 #[cfg(test)]

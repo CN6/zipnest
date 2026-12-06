@@ -12,13 +12,16 @@ an installer at all (`packaging\installer.nsi` reads every file from there).
 | | |
 | --- | --- |
 | File | `7z.dll` |
-| SHA256 | `65E4C1F855F9EF6E8F0F5DF8E3F27D9EB5F07311408639DA0A1CA0B8F4871B0D` |
-| Size | 1906688 bytes |
+| Version | 7-Zip 26.06 (x64), 2026-11-06 |
+| SHA256 | `500DB9EB17F3C21B729BA41DD02ECFE1823DA05028C7E4BA129084CC74CC364E` |
+| Size | 1897984 bytes |
 | Architecture | x64 |
 | License text shipped as | `licenses\7zip.txt` (from `vendor\7zip-sdk\LICENSE`) |
 
-Provenance: this is the engine the project has shipped since the first release —
-taken from the official 7-Zip distribution and copied forward byte for byte.
+Provenance: taken from the official `7z2606-x64.exe` distribution
+(`https://github.com/ip7z/7zip/releases/tag/26.06`) and copied byte for byte.
+The 26.06 minimum is deliberate: 7-Zip before 26.06 is affected by
+CVE-2026-125742 (heap out-of-bounds write in the CAB LZX decoder).
 
 Replacing it: drop the new `7z.dll` in here, update the hash table above and the
 `licenses\7zip.txt` copy, then re-run `packaging\emit-portable.ps1`. Users may

@@ -3,7 +3,7 @@ Unicode True
 !include "MUI2.nsh"
 
 !define APPNAME "ZipNest"
-!define VERSION "0.5.7"
+!define VERSION "0.5.8"
 ; This installer is a 32-bit process, so plain $PROGRAMFILES would resolve to
 ; "C:\Program Files (x86)" on 64-bit Windows. ZipNest ships as x64, so force
 ; the 64-bit location. InstallDirRegKey below still reads HKCU\...\ZipNest's
@@ -77,7 +77,7 @@ Unicode True
 !macroend
 
 Name "${APPNAME}"
-OutFile "ZipNest_0.5.7_x64-setup.exe"
+OutFile "ZipNest_0.5.8_x64-setup.exe"
 InstallDir "${INSTDIR}"
 InstallDirRegKey HKCU "${UNINSTKEY}" "InstallLocation"
 RequestExecutionLevel admin
@@ -86,7 +86,7 @@ SetCompressor /SOLID lzma
 ; The setup exe's own version resource. Without this, right-click → 属性 →
 ; 详细信息 on the downloaded installer shows no version at all, so two downloads
 ; from different releases look identical in Explorer.
-VIProductVersion "0.5.7.0"
+VIProductVersion "0.5.8.0"
 VIAddVersionKey "ProductName" "ZipNest"
 VIAddVersionKey "FileDescription" "ZipNest 安装程序"
 VIAddVersionKey "FileVersion" "${VERSION}"
@@ -304,6 +304,7 @@ zn_copy_files:
   ; (LGPL/BSD-style, binary distribution) than the engine's; the third-party file
   ; collects the Rust dependencies' texts.
   File /nonfatal "..\dist-portable\ZipNest\licenses\7zip-sfx.txt"
+  File /nonfatal "..\dist-portable\ZipNest\licenses\userchoicelatest.txt"
   File /nonfatal "..\dist-portable\ZipNest\licenses\THIRD-PARTY.txt"
 
   ; Windows 11 modern context menu: per-user signed sparse package.
@@ -423,15 +424,20 @@ zn_assoc_ours:
   ; The Classes default is *our own* value, so on its own it proves only that
   ; the write worked. What actually decides a double-click is Windows' per
   ; extension record, which since v0.4.13 the app rewrites itself (delete the
-  ; protected key, recreate it with a computed hash). Read it back and report
-  ; the truth instead of claiming success we cannot back up.
+  ; protected key, recreate it with a computed hash). Windows 11 24H2+ reads
+  ; UserChoiceLatest first, so that store is checked before the classic key.
+  ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.zip\UserChoiceLatest\ProgId" "ProgId"
+  StrCmp $1 "" zn_assoc_legacy zn_assoc_check
+zn_assoc_legacy:
   ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.zip\UserChoice" "ProgId"
+zn_assoc_check:
   StrCmp $1 "ZipNest.zip" zn_assoc_registered zn_assoc_other
 zn_assoc_other:
   DetailPrint "已登记，但 .zip 的默认程序仍是 $1；可在 ZipNest 设置 → 系统集成里点「设为默认解压软件」再试一次"
   Goto zn_assoc_done
 zn_assoc_registered:
-  DetailPrint "已把 ZipNest 设为压缩包的默认打开程序"
+  DetailPrint "已把 ZipNest 登记为压缩包的默认打开程序"
+  DetailPrint "如果双击压缩包仍用别的程序打开，请打开 ZipNest → 设置 → 系统集成，点一下「设为默认解压软件」"
 zn_assoc_done:
 
   ; Machine-wide capabilities, so ZipNest shows up in Windows' own 默认应用
@@ -562,6 +568,7 @@ zn_shell_unregistered:
   Delete /REBOOTOK "$INSTDIR\engines\sfx\7zCon.sfx"
   Delete /REBOOTOK "$INSTDIR\licenses\7zip.txt"
   Delete /REBOOTOK "$INSTDIR\licenses\7zip-sfx.txt"
+  Delete /REBOOTOK "$INSTDIR\licenses\userchoicelatest.txt"
   Delete /REBOOTOK "$INSTDIR\licenses\THIRD-PARTY.txt"
   Delete /REBOOTOK "$INSTDIR\Win11Shell\ZipNestShell.msix"
   Delete /REBOOTOK "$INSTDIR\Win11Shell\ZipNestCodesign.cer"

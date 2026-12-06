@@ -2280,9 +2280,14 @@ impl App {
         if !self.settings.associate {
             return ("settings.shell.status_off", None);
         }
+        // Only the formats this click would actually claim: a format the user
+        // unticked (or an open-with-only one) cannot be fixed by the button, so
+        // listing it here would leave a warning that never clears.
+        let claimed = claimed_extensions(&self.settings.assoc_extensions);
         let blocked: Vec<String> = self
             .assoc_rows
             .iter()
+            .filter(|row| claimed.iter().any(|ext| ext.eq_ignore_ascii_case(&row.ext)))
             .filter(|row| row.needs_user_choice())
             .map(|row| format!(".{}", row.ext))
             .collect();

@@ -1,13 +1,15 @@
 # vendor/7zip-sdk
 
-Vendored **7-Zip 26.03** C++ headers, used **only as the authoritative source
+Vendored **7-Zip 26.06** C++ headers, used **only as the authoritative source
 for hand-written Rust FFI** (vtable slot order, IIDs/CLSIDs, PROPVARIANT layout).
 ZipNest loads `7z.dll` dynamically at runtime (LGPL); no code from these headers
 is compiled or linked.
 
-- Source: https://github.com/ip7z/7zip (tag `26.03`)
+- Source: https://github.com/ip7z/7zip (tag `26.06`; the files listed below are
+  byte-identical to their `26.03` copies apart from line endings)
 - License: see `LICENSE` (7-Zip license, same terms as 7z.dll redistribution)
-- Local machine 7z.dll: `C:\Program Files\7-Zip\7z.dll` (7-Zip 26.03 x64)
+- Local machine 7z.dll: `C:\Program Files\7-Zip\7z.dll` (7-Zip 26.04 x64 on the
+  maintainer box; the DLL ZipNest ships is `vendor/7zip-bin/7z.dll`, 26.06)
 
 Files: `Archive/IArchive.h`, `IProgress.h`, `IStream.h`, `ICoder.h`,
 `IPassword.h`, `IDecl.h`, `PropID.h`, `Guid.txt`, `RegisterArc.h`,

@@ -91,6 +91,7 @@ Copy-Payload (Join-Path $repo 'vendor\7zip-sfx\7zCon.sfx') (Join-Path $sfx '7zCo
 # The engine's own license (LGPL obligation) and the SFX stub's.
 Copy-Payload (Join-Path $repo 'vendor\7zip-sdk\LICENSE') (Join-Path $licenses '7zip.txt')
 Copy-Payload (Join-Path $repo 'vendor\7zip-sfx\LICENSE.txt') (Join-Path $licenses '7zip-sfx.txt')
+Copy-Payload (Join-Path $repo 'vendor\userchoicelatest\LICENSE.txt') (Join-Path $licenses 'userchoicelatest.txt')
 
 if ($NoThirdParty) {
     Write-PointerFile

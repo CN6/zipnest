@@ -1,6 +1,6 @@
 //! COM primitives: GUIDs, HRESULTs, vtable shapes.
 //!
-//! All layout data is transcribed from the vendored 7-Zip 26.03 headers —
+//! All layout data is transcribed from the vendored 7-Zip 26.06 headers —
 //! see `vendor/7zip-sdk/README.md` ("Rust FFI notes").
 
 pub mod callbacks;
