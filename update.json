@@ -1,19 +1,19 @@
 {
   "assets": [
     {
-      "name": "ZipNest_0.5.7_x64-setup.exe",
-      "sha256": "9bea3c23aaaec4f07eb05ffafb832fadf0aa5535103591236f619eaabe40f8d8",
-      "size": 5282564
+      "name": "ZipNest_0.5.8_x64-setup.exe",
+      "sha256": "c6572aa516606c44e964b8214626f40cfcfd47eca6f412ebce1e38da2ef20b6d",
+      "size": 5296418
     },
     {
-      "name": "ZipNest_0.5.7_x64_portable.zip",
-      "sha256": "c913f8724d911a83558863a37f6d5a2a8c5022c4192ba80a4b332958a9f41c02",
-      "size": 6698046
+      "name": "ZipNest_0.5.8_x64_portable.zip",
+      "sha256": "2cd7b4db1af3941046b49d363c32fd0f702bf57def61ffe238417d8ec2c196b1",
+      "size": 6717128
     }
   ],
-  "date": "2026-11-27",
+  "date": "2026-12-06",
   "min_version": "0.4.0",
-  "notes_en": "超长文件名的同名文件不再解不出来",
-  "notes_zh": "超长文件名的同名文件不再解不出来",
-  "version": "0.5.7"
+  "notes_en": "新版 Windows 11 上「设为默认解压软件」真的生效了；引擎修掉一个高危漏洞",
+  "notes_zh": "新版 Windows 11 上「设为默认解压软件」真的生效了；引擎修掉一个高危漏洞",
+  "version": "0.5.8"
 }
