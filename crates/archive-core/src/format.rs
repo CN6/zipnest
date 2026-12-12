@@ -149,7 +149,16 @@ pub fn candidates_for(ext: &str) -> Vec<Guid> {
         "gz" | "tgz" => vec![CLSID_FORMAT_GZIP],
         "bz2" | "tbz2" | "tbz" => vec![CLSID_FORMAT_BZIP2],
         "xz" | "txz" => vec![CLSID_FORMAT_XZ],
-        "iso" => vec![CLSID_FORMAT_ISO],
+        // An `.iso` is usually UDF: Windows 11/10 install discs, most DVD and
+        // Blu-ray images. 7-Zip's *Iso* handler only parses the ISO9660 tree
+        // (its UDF detection is compiled out — see IsoIn.cpp Open2), and those
+        // discs keep just a stub there (`README.TXT`, `[BOOT]\…`), so opening
+        // them with it shows a folder or two and nothing else. The *Udf*
+        // handler reads the real tree. 7-Zip's own client registers Udf for
+        // `udf iso img` and tries it first, which is why it lists those discs
+        // in full; mirror that order and fall back to Iso for pure-ISO9660
+        // images (Udf's Open returns S_FALSE and the next candidate runs).
+        "iso" => vec![CLSID_FORMAT_UDF, CLSID_FORMAT_ISO],
         "zst" | "tzst" => vec![CLSID_FORMAT_ZSTD],
         "lzma" => vec![CLSID_FORMAT_LZMA],
         "arj" => vec![CLSID_FORMAT_ARJ],
@@ -193,6 +202,12 @@ pub fn signature_probe_order() -> Vec<Guid> {
         CLSID_FORMAT_BZIP2,
         CLSID_FORMAT_XZ,
         CLSID_FORMAT_ZSTD,
+        // Udf before Iso for the same reason `candidates_for("iso")` tries it
+        // first: a UDF disc's ISO9660 tree is a stub, so the Iso handler
+        // "succeeds" with a folder or two and the probe would stop there. A
+        // renamed Windows install disc (`.bin`, no extension) has to open the
+        // same way its `.iso` does. 7-Zip registers Udf ahead of Iso too.
+        CLSID_FORMAT_UDF,
         CLSID_FORMAT_ISO,
         CLSID_FORMAT_CAB,
         CLSID_FORMAT_ARJ,
@@ -207,7 +222,6 @@ pub fn signature_probe_order() -> Vec<Guid> {
         CLSID_FORMAT_SQUASHFS,
         CLSID_FORMAT_VHD,
         CLSID_FORMAT_VHDX,
-        CLSID_FORMAT_UDF,
         CLSID_FORMAT_APFS,
         CLSID_FORMAT_EXT,
         CLSID_FORMAT_LZMA,
@@ -271,6 +285,33 @@ mod tests {
         // A dotted spelling is the same extension.
         assert_eq!(candidates_for(".zip"), candidates_for("zip"));
         assert_eq!(candidates_for("ZIP"), candidates_for("zip"));
+    }
+
+    /// An `.iso` goes to the Udf handler first and only then to Iso.
+    ///
+    /// Windows install discs (and most DVD/Blu-ray images) are UDF with a stub
+    /// ISO9660 tree: the payload lives in UDF, and 7-Zip's Iso handler cannot
+    /// read it — it lists just `README.TXT` and `[BOOT]\…`. Udf answers first,
+    /// and a pure-ISO9660 image falls back to Iso when Udf's Open returns
+    /// S_FALSE. This pins the order; the integration test
+    /// (`a_udf_disc_shows_its_whole_tree`) proves the engine really follows it.
+    #[test]
+    fn iso_tries_udf_before_iso() {
+        let c = candidates_for("iso");
+        assert_eq!(
+            c,
+            vec![CLSID_FORMAT_UDF, CLSID_FORMAT_ISO],
+            "an .iso must reach the Udf handler before the Iso handler"
+        );
+        // `.udf` and `.img` keep their own routing.
+        assert_eq!(candidates_for("udf"), vec![CLSID_FORMAT_UDF]);
+        assert_eq!(candidates_for("img"), Vec::<Guid>::new());
+        // The signature probe (a renamed disc, no extension) must make the same
+        // choice: Udf before Iso, or such a file opens to the stub tree again.
+        let probe = signature_probe_order();
+        let udf = probe.iter().position(|g| *g == CLSID_FORMAT_UDF).unwrap();
+        let iso = probe.iter().position(|g| *g == CLSID_FORMAT_ISO).unwrap();
+        assert!(udf < iso, "the signature probe must try Udf before Iso");
     }
 
     #[test]
