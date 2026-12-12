@@ -174,3 +174,71 @@ fn the_table_and_the_handler_map_agree() {
     assert!(archive_core::format::looks_like_archive("x.zst"));
     assert!(!archive_core::format::looks_like_archive("x.txt"));
 }
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(name)
+}
+
+/// 纯 UDF 光盘必须整棵目录树都列出来。
+///
+/// `fixtures/udf-only.iso` 只有 UDF 层、没有 ISO9660 层：7-Zip 的 Iso handler
+/// 对它直接回「Is not archive」，只有 Udf handler 读得出来。这正是 Windows
+/// 安装盘的样子（ISO9660 层只有 `README.TXT` + `[BOOT]`，真实内容全在 UDF）——
+/// 旧代码把 `.iso` 只交给 Iso handler，于是那种盘只显示一个文件夹。现在 `.iso`
+/// 先走 Udf，这个用例锁住「整棵树都在」。
+#[test]
+fn a_udf_disc_shows_its_whole_tree() {
+    let iso = fixture("udf-only.iso");
+    let names = names_of(&iso);
+    assert!(
+        names.iter().any(|n| n.ends_with("udf-marker.txt")),
+        "the UDF file must be listed, got {names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n.ends_with("nested.bin")),
+        "a file under a UDF subdirectory must be listed, got {names:?}"
+    );
+    // The handler that opened it must name the container, or the UI shows no
+    // format and every "is this editable" check sees an empty string.
+    let arc = Archive::open(&iso, ArchiveOpenOptions::default()).unwrap();
+    assert_eq!(
+        arc.container_name().as_deref(),
+        Some("iso"),
+        "a UDF disc is still an ISO to the user"
+    );
+}
+
+/// 能列出来还不够：UDF 条目要从整条解压路径走通（GetStream/写盘/改名/配额），
+/// 否则「列得出来、解不出来」会以另一种样子重现同一个毛病。这里真的解压到磁盘
+/// 并核对内容——用 UDF handler 的 `Extract`（与 Iso handler 同一个 `IInArchive`
+/// 契约），走的是 `extract_to_disk` 同一条路径。
+#[test]
+fn a_udf_disc_extracts_its_files_to_disk() {
+    let iso = fixture("udf-only.iso");
+    let arc = Archive::open(&iso, ArchiveOpenOptions::default()).unwrap();
+    let dest = dir("udf-extract");
+    let opts = archive_core::ExtractOptions {
+        dest: dest.clone(),
+        entries: Vec::new(),
+        max_total_bytes: u64::MAX,
+        on_conflict: archive_core::OnConflict::Overwrite,
+        test_mode: false,
+        preserve_motw: false,
+    };
+    arc.extract(&opts, None, &mut |_| true)
+        .expect("a UDF disc must extract");
+
+    let marker = dest.join("udf-marker.txt");
+    assert!(marker.exists(), "the UDF file must land on disk: {marker:?}");
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap(),
+        "hello from the udf layer",
+        "the bytes must match what UDF reported"
+    );
+    let nested = dest.join("sub").join("nested.bin");
+    assert!(nested.exists(), "a file under a UDF subdirectory must land");
+    assert_eq!(std::fs::read(&nested).unwrap(), vec![b'Z'; 300]);
+    let _ = std::fs::remove_dir_all(&dest);
+}

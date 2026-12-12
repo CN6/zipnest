@@ -34,4 +34,58 @@ for ($i = 0; $i -lt 4; $i++) { $bytes[$i] = 0 }                      # PK\x03\x0
 for ($i = $bytes.Length - 22; $i -lt $bytes.Length - 18; $i++) { $bytes[$i] = 0 }  # PK\x05\x06
 [IO.File]::WriteAllBytes((Join-Path $here "corrupt.zip"), $bytes)
 
+# udf-only.iso: a *pure* UDF filesystem with no ISO9660 fallback, so the only
+# way to list it is through the Udf handler (7-Zip's Iso handler answers "Is not
+# archive" for it). That is the regression guard for `.iso` routing: Windows
+# install discs are UDF with a near-empty ISO9660 stub, and opening them with
+# the Iso handler showed one folder instead of the payload. Built with Windows'
+# own IMAPI2 writer (FileSystemsToCreate = 4 = IMAPI_FS_UDF) so no external tool
+# is required. Regenerate only if the fixture is lost: the committed copy is
+# the reference. NOTE: `fixtures\udf-only.iso` is marked binary in
+# `.gitattributes`; without that, autocrlf would rewrite 0x0D 0x0A inside the
+# image and break it.
+if (-not ("ZnFx.ImageStreamSaver" -as [type])) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
+namespace ZnFx {
+  public static class ImageStreamSaver {
+    public static long Save(object imageStream, string path) {
+      var s = (IStream)imageStream;
+      using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
+      var buf = new byte[1 << 16];
+      long total = 0;
+      s.Seek(0, 0, IntPtr.Zero);
+      while (true) {
+        IntPtr pcb = Marshal.AllocHGlobal(4);
+        int n;
+        try { Marshal.WriteInt32(pcb, 0); s.Read(buf, buf.Length, pcb); n = Marshal.ReadInt32(pcb); }
+        finally { Marshal.FreeHGlobal(pcb); }
+        if (n <= 0) break;
+        fs.Write(buf, 0, n);
+        total += n;
+      }
+      return total;
+    }
+  }
+}
+'@
+}
+$udfSrc = Join-Path $env:TEMP ("zipnest-udf-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory $udfSrc | Out-Null
+try {
+  [IO.File]::WriteAllText((Join-Path $udfSrc "udf-marker.txt"), "hello from the udf layer", $utf8)
+  New-Item -ItemType Directory (Join-Path $udfSrc "sub") | Out-Null
+  [IO.File]::WriteAllText((Join-Path $udfSrc "sub\nested.bin"), ("Z" * 300), $utf8)
+  $fsi = New-Object -ComObject IMAPI2FS.MsftFileSystemImage
+  $fsi.FileSystemsToCreate = 4   # IMAPI_FS_UDF only
+  $fsi.VolumeName = "UDFTEST"
+  $fsi.Root.AddTree($udfSrc, $false)
+  $result = $fsi.CreateResultImage()
+  [void][ZnFx.ImageStreamSaver]::Save($result.ImageStream, (Join-Path $here "udf-only.iso"))
+} finally { Remove-Item $udfSrc -Recurse -Force -ErrorAction SilentlyContinue }
+
 Write-Host "fixtures ok"

@@ -28,6 +28,10 @@ update.json.sig binary
 *.tar binary
 *.gz binary
 *.xz binary
+# An ISO is a whole filesystem image: core.autocrlf would rewrite every 0x0D
+# 0x0A inside it (UDF metadata included) and the extracted fixture would stop
+# opening. Same trap as the .sig note above.
+*.iso binary
 
 # 锁文件：不参与 diff（体量大，且手改没意义）
 Cargo.lock -diff

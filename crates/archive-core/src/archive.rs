@@ -536,7 +536,15 @@ impl Archive {
             Some(c) if c == crate::com::CLSID_FORMAT_GZIP => "gz",
             Some(c) if c == crate::com::CLSID_FORMAT_BZIP2 => "bz2",
             Some(c) if c == crate::com::CLSID_FORMAT_XZ => "xz",
-            Some(c) if c == crate::com::CLSID_FORMAT_ISO => "iso",
+            // A UDF disc is what a user calls an ISO image: `.iso` files are
+            // routed to the Udf handler first (see `format::candidates_for`),
+            // so without this arm `container_name` would be empty for exactly
+            // the discs the Iso handler cannot read.
+            Some(c)
+                if c == crate::com::CLSID_FORMAT_ISO || c == crate::com::CLSID_FORMAT_UDF =>
+            {
+                "iso"
+            }
             Some(c) if c == crate::com::CLSID_FORMAT_RAR5 || c == crate::com::CLSID_FORMAT_RAR => {
                 "rar"
             }
