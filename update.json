@@ -1,19 +1,19 @@
 {
   "assets": [
     {
-      "name": "ZipNest_0.5.9_x64-setup.exe",
-      "sha256": "b00a7474ce16517f6f6ada4c8c84419d63b56bbdf3611f5df66f03471b06698c",
-      "size": 5978971
+      "name": "ZipNest_0.5.10_x64-setup.exe",
+      "sha256": "f583cc31eff8ea96cbcfaa894e58174d83e71cd03e7318d71d765ca0376bda8d",
+      "size": 5988748
     },
     {
-      "name": "ZipNest_0.5.9_x64_portable.zip",
-      "sha256": "887683aa92227fdd19102a6858272603fa43434b8e831b53a29a537e98dea94d",
-      "size": 7600113
+      "name": "ZipNest_0.5.10_x64_portable.zip",
+      "sha256": "1c8360aa13f6a8807aa2ae3583a8faabc8804ee83c220b9bd4b8c874c457c996",
+      "size": 7596478
     }
   ],
-  "date": "2026-12-12",
+  "date": "2026-12-18",
   "min_version": "0.4.0",
-  "notes_en": "ISO 光盘能完整解压了",
-  "notes_zh": "ISO 光盘能完整解压了",
-  "version": "0.5.9"
+  "notes_en": "解压完成后点「打开文件夹」会打开解压目录了",
+  "notes_zh": "解压完成后点「打开文件夹」会打开解压目录了",
+  "version": "0.5.10"
 }
