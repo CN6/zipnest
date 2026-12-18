@@ -309,6 +309,10 @@ fn open_shell_url(url: &str) {
 fn open_path_in_explorer(path: &str) {
     #[cfg(windows)]
     {
+        // Explorer reads `D:/a/b` as an invalid location and opens its default
+        // folder (文档) instead. Everything the app builds is native already;
+        // a path typed into the extract dialog by hand may still use `/`.
+        let path = path.replace('/', "\\");
         let _ = std::process::Command::new("explorer")
             .arg(path)
             .creation_flags(CREATE_NO_WINDOW)
@@ -317,6 +321,52 @@ fn open_path_in_explorer(path: &str) {
     #[cfg(not(windows))]
     {
         let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+/// The folder holding `path`, with native `\` separators.
+///
+/// The folder is later shown in Explorer, and Explorer ignores a location
+/// written with `/` — so filesystem destinations must keep the native form.
+fn parent_dir_native(path: &str) -> String {
+    let p = path.replace('\\', "/");
+    match p.rfind('/') {
+        Some(i) => p[..i].replace('/', "\\"),
+        None => String::new(),
+    }
+}
+
+/// `dir\name` with the folder normalised to `\` separators. A trailing
+/// separator on `dir` is dropped first so the join never doubles it.
+fn join_native(dir: &str, name: &str) -> String {
+    let dir = dir.replace('/', "\\");
+    let dir = dir.trim_end_matches('\\');
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}\\{name}")
+    }
+}
+
+/// The default destination for extracting `archive_path`: a folder beside the
+/// archive named after it, or under `custom_dir` when the user configured a
+/// default extract root. Always a native `\` path, since it is what the result
+/// window hands to Explorer.
+fn default_extract_dest_for(archive_path: &str, custom_dir: &str) -> String {
+    let custom = custom_dir.trim();
+    let dir = if custom.is_empty() {
+        parent_dir_native(archive_path)
+    } else {
+        custom.trim_end_matches(['/', '\\']).replace('/', "\\")
+    };
+    let stem = std::path::Path::new(archive_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if stem.is_empty() {
+        dir
+    } else {
+        join_native(&dir, stem)
     }
 }
 
@@ -2845,7 +2895,7 @@ impl App {
                 if parent.is_empty() {
                     stem
                 } else {
-                    format!("{parent}/{stem}")
+                    join_native(&parent, &stem)
                 }
             }
         };
@@ -3429,11 +3479,7 @@ impl App {
     }
 
     fn current_archive_dir(&self) -> String {
-        let p = self.archive_path.replace('\\', "/");
-        match p.rfind('/') {
-            Some(i) => p[..i].to_string(),
-            None => String::new(),
-        }
+        parent_dir_native(&self.archive_path)
     }
 
     /// Default extract location: a subfolder named after the archive, so files
@@ -3441,23 +3487,7 @@ impl App {
     /// `settings.default_extract_dir` replaces "next to the archive" as the
     /// parent folder when the user configured one.
     fn default_extract_dest(&self) -> String {
-        let custom = self.settings.default_extract_dir.trim();
-        let dir = if custom.is_empty() {
-            self.current_archive_dir()
-        } else {
-            custom.trim_end_matches(['/', '\\']).to_string()
-        };
-        let stem = std::path::Path::new(&self.archive_path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        if stem.is_empty() {
-            dir
-        } else if dir.is_empty() {
-            stem.to_string()
-        } else {
-            format!("{dir}/{stem}")
-        }
+        default_extract_dest_for(&self.archive_path, &self.settings.default_extract_dir)
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -8244,6 +8274,42 @@ mod geometry_tests {
             physical_to_logical(size.1 as f32, 1.0),
         );
         assert_eq!((logical.0 as u32, logical.1 as u32), size);
+    }
+}
+
+#[cfg(test)]
+mod open_folder_path_tests {
+    use super::{default_extract_dest_for, join_native, parent_dir_native};
+
+    #[test]
+    fn folder_paths_use_backslashes() {
+        assert_eq!(parent_dir_native(r"D:\claude\foo.zip"), r"D:\claude");
+        // A path that arrived with `/` still comes back native.
+        assert_eq!(parent_dir_native("D:/claude/foo.zip"), r"D:\claude");
+        assert_eq!(parent_dir_native(r"\\server\share\a\foo.zip"), r"\\server\share\a");
+        assert_eq!(parent_dir_native(r"foo.zip"), "");
+        assert_eq!(join_native(r"D:\claude", "foo"), r"D:\claude\foo");
+        assert_eq!(join_native("D:/claude/", "foo"), r"D:\claude\foo");
+        assert_eq!(join_native("", "foo"), "foo");
+    }
+
+    #[test]
+    fn default_extract_destination_is_native() {
+        assert_eq!(
+            default_extract_dest_for(r"D:\claude\foo.zip", ""),
+            r"D:\claude\foo"
+        );
+        assert_eq!(
+            default_extract_dest_for("D:/claude/foo.zip", ""),
+            r"D:\claude\foo"
+        );
+        // A configured root is honoured whichever slash it was typed with.
+        assert_eq!(
+            default_extract_dest_for(r"D:\claude\foo.zip", "E:/out/"),
+            r"E:\out\foo"
+        );
+        // An archive at a drive root extracts into the root folder itself.
+        assert_eq!(default_extract_dest_for(r"D:\foo.zip", ""), r"D:\foo");
     }
 }
 
