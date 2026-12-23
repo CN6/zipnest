@@ -724,7 +724,7 @@ pub fn top_bar(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     let fill = ui.visuals().panel_fill;
     egui::Frame::NONE
         .fill(fill)
-        .inner_margin(Margin::symmetric(28, 12))
+        .inner_margin(Margin::symmetric(28, 10))
         .corner_radius(CornerRadius::ZERO)
         .stroke(Stroke::NONE)
         .show(ui, |ui| {
@@ -747,7 +747,7 @@ pub fn status_bar(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     let fill = ui.visuals().panel_fill;
     egui::Frame::NONE
         .fill(fill)
-        .inner_margin(Margin::symmetric(26, 6))
+        .inner_margin(Margin::symmetric(28, 6))
         .show(ui, add_contents);
 }
 

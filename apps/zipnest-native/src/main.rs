@@ -3376,11 +3376,20 @@ impl App {
         let mut clear = false;
         let mut search_changed = false;
         ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), 46.0),
+            egui::vec2(ui.available_width(), 42.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if !self.cwd.is_empty() && !self.searching() {
+                if self.searching() {
+                    let hits = self
+                        .t("browser.search.hits")
+                        .replace("{count}", &self.rows.len().to_string());
+                    ui.label(
+                        egui::RichText::new(hits)
+                            .size(theme::TEXT_SMALL)
+                            .color(theme::secondary(ui)),
+                    );
+                } else if !self.cwd.is_empty() {
                     if nav_icon_button(ui, "\u{E74A}", &self.t("browser.up_hint")).clicked() {
                         target = parent_dir(&self.cwd);
                     }
@@ -3399,9 +3408,6 @@ impl App {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.searching() && ui.small_button("×").clicked() {
-                        clear = true;
-                    }
                     let hint = self.t("browser.search.hint");
                     let border = ui.visuals().widgets.inactive.bg_stroke.color;
                     let fill = ui.visuals().faint_bg_color;
@@ -3409,24 +3415,60 @@ impl App {
                         .fill(fill)
                         .stroke(egui::Stroke::new(1.0_f32, border))
                         .corner_radius(egui::CornerRadius::same(16))
-                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .inner_margin(egui::Margin::symmetric(10, 3))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new("\u{E721}")
-                                        .size(14.0)
-                                        .color(theme::secondary(ui)),
-                                );
-                                let resp = ui.add(
-                                    egui::TextEdit::singleline(&mut self.search)
-                                        .desired_width(210.0)
-                                        .hint_text(hint)
-                                        .frame(egui::Frame::NONE),
-                                );
-                                if resp.changed() {
-                                    search_changed = true;
-                                }
-                            });
+                            ui.set_width(184.0);
+                            // A text edit is as tall as `interact_size.y`, and
+                            // the theme's 32 would make the pill fill its 42pt
+                            // row edge to edge. 24 gives it the same breathing
+                            // room the toolbar buttons have in their bar.
+                            ui.spacing_mut().interact_size.y = 24.0;
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.label(
+                                        egui::RichText::new("\u{E721}")
+                                            .size(14.0)
+                                            .color(theme::secondary(ui)),
+                                    );
+                                    let resp = ui.add(
+                                        egui::TextEdit::singleline(&mut self.search)
+                                            .desired_width(134.0)
+                                            .align(egui::Align2::LEFT_CENTER)
+                                            .hint_text(hint)
+                                            .frame(egui::Frame::NONE),
+                                    );
+                                    if resp.changed() {
+                                        search_changed = true;
+                                    }
+                                    // The clear slot is allocated in both states:
+                                    // when it only existed while searching, the
+                                    // first keystroke widened the pill and
+                                    // shifted the text under the caret.
+                                    if self.searching() {
+                                        let text_id = resp.id;
+                                        let clear_button = ui.add(
+                                            egui::Button::new(
+                                                egui::RichText::new("\u{E711}")
+                                                    .size(12.0)
+                                                    .color(theme::secondary(ui)),
+                                            )
+                                            .frame(false)
+                                            .min_size(egui::vec2(24.0, 24.0)),
+                                        );
+                                        if clear_button
+                                            .on_hover_text(self.t("browser.search.clear"))
+                                            .clicked()
+                                        {
+                                            clear = true;
+                                            ui.memory_mut(|m| m.request_focus(text_id));
+                                        }
+                                    } else {
+                                        ui.allocate_space(egui::vec2(24.0, 24.0));
+                                    }
+                                },
+                            );
                         });
                 });
             },
@@ -3625,7 +3667,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let (tile_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
+                    ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
                 paint_archive_tile(ui.painter(), tile_rect, ui.visuals());
                 let path = self.archive_path.clone();
                 let name = std::path::Path::new(&path)
@@ -3641,11 +3683,11 @@ impl App {
                 // archive name cannot push it off the right edge.
                 let name_w = (ui.available_width() - 72.0).clamp(60.0, 620.0);
                 ui.allocate_ui_with_layout(
-                    egui::vec2(name_w, 34.0),
+                    egui::vec2(name_w, 32.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.add(
-                            egui::Label::new(theme::emphasis(name).size(22.0)).truncate(),
+                            egui::Label::new(theme::emphasis(name).size(20.0)).truncate(),
                         )
                         .on_hover_text(path);
                     },
@@ -3957,6 +3999,12 @@ impl App {
             // code allocated a rect and laid out four text runs for every
             // entry in the archive on every frame, which is what made a big
             // directory feel heavy.
+            // Each row allocates `ROW_H` and spends 2pt of it on its own inner
+            // inset, so egui's default item spacing became an extra 8pt of gap:
+            // the real pitch was 60 while `page_rows`,
+            // `scroll_points_per_notch` and the keyboard cursor all budget
+            // `ROW_H`, which made PageDown overshoot and the wheel drift.
+            ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 // egui keeps each scroll area's offset under its own id, so
@@ -5949,12 +5997,8 @@ impl App {
                                     // who wonders "and .cab?" deserves an answer
                                     // rather than a missing row.
                                     theme::caption(ui, &self.t("settings.shell.formats"));
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("zipnest-assoc-grid")
-                                        .max_height(190.0)
-                                        .show(ui, |ui| {
-                                            self.assoc_grid(ui);
-                                        });
+                                    ui.add_space(6.0);
+                                    self.assoc_grid(ui);
                                     ui.add_space(theme::FIELD_GAP);
                                     let menu_label = self.t("settings.shell.context_menu");
                                     ui.checkbox(&mut self.settings.context_menu, menu_label);
@@ -6059,55 +6103,89 @@ impl App {
                 .collect();
         }
         let mut changed = false;
-        egui::Grid::new("zipnest-assoc-grid-layout")
-            .num_columns(4)
-            .spacing([18.0, 6.0])
-            .show(ui, |ui| {
-                for (i, row) in archive_core::FORMATS.iter().enumerate() {
+        // Four equal cells per row when the column can afford it, three when it
+        // cannot: the widest cell (SquashFS plus its extension and the
+        // open-with tag) needs about 160pt, and four of those plus the gaps do
+        // not fit the 628pt a 720pt window leaves inside the group. The old
+        // grid put three formats per row but handed every third cell to the
+        // open-with-only explanation, so the columns drifted right and the
+        // section took twenty rows. The reason is a tooltip now; a two-word tag
+        // keeps the fact visible without stealing a column.
+        let avail = ui.available_width();
+        let columns = if avail >= 700.0 { 4 } else { 3 };
+        let gap = 20.0;
+        let cell_w = (avail - gap * (columns as f32 - 1.0)) / columns as f32;
+        // Rows are one 24pt line each and 6pt apart, which is what keeps nine
+        // of them inside one screenful. The theme's 32pt control height would
+        // make every row a toolbar button tall. Both values are restored below
+        // so the rest of the page keeps its own rhythm.
+        let row_gap = ui.spacing().item_spacing.y;
+        let row_h = ui.spacing().interact_size.y;
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.spacing_mut().interact_size.y = 24.0;
+        for chunk in archive_core::FORMATS.chunks(columns) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for row in chunk {
                     let ext = row.ext;
-                    if open_with_only.contains(&ext) {
-                        // Not a checkbox: an inert row with the reason, so the
-                        // absence is visible.
-                        ui.add_enabled(false, egui::Checkbox::new(&mut false, row.label));
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(".{ext}"))
-                                    .size(theme::TEXT_SMALL)
-                                    .color(theme::secondary(ui)),
-                            ),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(self.t("settings.shell.open_with_only"))
-                                    .size(theme::TEXT_TINY)
-                                    .color(theme::secondary(ui)),
-                            ),
-                        );
-                    } else {
-                        let mut on = ticked.contains(ext);
-                        let resp = ui.checkbox(&mut on, row.label);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(".{ext}"))
-                                    .size(theme::TEXT_SMALL)
-                                    .color(theme::secondary(ui)),
-                            ),
-                        );
-                        if resp.changed() {
-                            if on {
-                                ticked.insert(ext.to_string());
+                    let disabled = open_with_only.contains(&ext);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(cell_w, 24.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            // `allocate_ui_with_layout` only offers the width; a
+                            // cell whose contents are shorter than `cell_w`
+                            // shrinks back to its text and the columns drift.
+                            ui.set_min_width(cell_w);
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if disabled {
+                                // Not a checkbox: an inert row with the reason
+                                // on hover, so the absence is visible but does
+                                // not widen every row.
+                                let mut off = false;
+                                let reason = self.t("settings.shell.open_with_only");
+                                ui.add_enabled(
+                                    false,
+                                    egui::Checkbox::new(&mut off, row.label),
+                                )
+                                .on_hover_text(reason);
                             } else {
-                                ticked.remove(ext);
+                                let mut on = ticked.contains(ext);
+                                let resp = ui.checkbox(&mut on, row.label);
+                                if resp.changed() {
+                                    if on {
+                                        ticked.insert(ext.to_string());
+                                    } else {
+                                        ticked.remove(ext);
+                                    }
+                                    changed = true;
+                                }
                             }
-                            changed = true;
-                        }
-                        ui.label("");
-                    }
-                    if i % 3 == 2 {
-                        ui.end_row();
-                    }
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(".{ext}"))
+                                        .size(theme::TEXT_SMALL)
+                                        .color(theme::secondary(ui)),
+                                ),
+                            );
+                            if disabled {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(
+                                            self.t("settings.shell.open_with_only.short"),
+                                        )
+                                        .size(theme::TEXT_TINY)
+                                        .color(theme::secondary(ui)),
+                                    ),
+                                );
+                            }
+                        },
+                    );
                 }
             });
+        }
+        ui.spacing_mut().item_spacing.y = row_gap;
+        ui.spacing_mut().interact_size.y = row_h;
         if changed {
             // Stored as a sorted list in the canonical table order, which is
             // what `normalise_extensions` produces anyway.
@@ -7725,7 +7803,7 @@ impl eframe::App for App {
                 .frame(
                     egui::Frame::NONE
                         .fill(panel_fill)
-                        .inner_margin(egui::Margin::symmetric(20, 6)),
+                        .inner_margin(egui::Margin::symmetric(28, 6)),
                 )
                 .show(ui, |ui| {
                     // Browser only — the preview side panel was removed (it showed
@@ -7734,16 +7812,23 @@ impl eframe::App for App {
                         self.empty_state(ui);
                     } else if self.rows.is_empty() {
                         theme::card(ui, |ui| {
+                            // A card that stops where its one line ends reads as
+                            // a list that broke off. Fill the panel like the
+                            // drop-zone card does, and centre the message in
+                            // whatever the navigation row leaves.
+                            let inner_h = ui.available_height();
+                            ui.set_min_height(inner_h);
                             // The navigation row stays: an empty folder — or a
                             // search with no hits — is exactly where a user needs
                             // a way back out.
                             self.nav_row(ui);
-                            ui.add_space(20.0);
                             let empty = if self.searching() {
                                 self.t("browser.search.none")
                             } else {
                                 self.t("browser.empty_dir")
                             };
+                            let rest = ui.available_height();
+                            ui.add_space(((rest - 20.0) / 2.0).max(0.0));
                             ui.vertical_centered(|ui| theme::hint(ui, &empty));
                         });
                     } else {
