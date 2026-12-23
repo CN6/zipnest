@@ -11,8 +11,8 @@ use eframe::egui;
 use egui::{Color32, CornerRadius, Margin, Stroke};
 
 /// Accent used for primary actions and links (Windows 11 blue).
-const ACCENT_LIGHT: Color32 = Color32::from_rgb(0, 103, 192);
-const ACCENT_DARK: Color32 = Color32::from_rgb(88, 166, 255);
+const ACCENT_LIGHT: Color32 = Color32::from_rgb(10, 100, 194);
+const ACCENT_DARK: Color32 = Color32::from_rgb(111, 182, 255);
 
 /// Which palette the app paints with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,23 @@ const MONOSPACE_FONTS: &[(&str, u32)] = &[
     ("C:\\Windows\\Fonts\\CascadiaMono.ttf", 0),
     ("C:\\Windows\\Fonts\\consola.ttf", 0),
     ("C:\\Windows\\Fonts\\msyh.ttc", 1),
+];
+
+/// Windows 11's own icon font. ZipNest draws its toolbar and navigation glyphs
+/// from this rather than embedding a second icon set: the shapes are the ones
+/// the user already sees in Explorer and Settings, and the app stays inside the
+/// fonts Windows ships.
+///
+/// It is appended to the proportional family (and kept in a named family for
+/// direct painting), so a plain string can carry an icon glyph followed by
+/// Chinese text — the icon resolves from here, the CJK text from YaHei.
+/// Deliberately NOT a color/emoji font: the glyph engine renders a private-use
+/// icon as a monochrome glyph, not an emoji box.
+pub const ICONS: &str = "fluent-icons";
+const ICON_FONTS: &[(&str, u32)] = &[
+    // Windows 11 ships the Fluent set; Windows 10 has the older MDL2 face.
+    ("C:\\Windows\\Fonts\\SegoeIcons.ttf", 0),
+    ("C:\\Windows\\Fonts\\segmdl2.ttf", 0),
 ];
 
 /// The family name of the semibold/bold stack, for headings and emphasis.
@@ -166,6 +183,14 @@ pub fn install_fonts(ctx: &egui::Context) {
     };
     for (path, index) in PROPORTIONAL_FONTS {
         add(path, *index, &[FontFamily::Proportional]);
+    }
+    let icon_family = FontFamily::Name(ICONS.into());
+    for (path, index) in ICON_FONTS {
+        add(
+            path,
+            *index,
+            &[FontFamily::Proportional, icon_family.clone()],
+        );
     }
     for (path, index) in MONOSPACE_FONTS {
         add(path, *index, &[FontFamily::Monospace]);
@@ -287,48 +312,46 @@ fn visuals(mode: Mode) -> egui::Visuals {
     let accent = if dark { ACCENT_DARK } else { ACCENT_LIGHT };
 
     v.panel_fill = if dark {
-        rgb(32, 32, 32)
+        rgb(16, 21, 29)
     } else {
-        rgb(243, 243, 243)
+        rgb(238, 242, 247)
     };
     v.window_fill = if dark {
-        rgb(43, 43, 43)
+        rgb(23, 31, 42)
     } else {
         rgb(255, 255, 255)
     };
     v.window_stroke = Stroke::new(
         1.0_f32,
         if dark {
-            rgb(62, 62, 62)
+            rgb(42, 54, 69)
         } else {
-            rgb(230, 230, 230)
+            rgb(224, 231, 240)
         },
     );
-    v.window_corner_radius = CornerRadius::same(10);
+    v.window_corner_radius = CornerRadius::same(12);
     v.window_shadow = egui::epaint::Shadow {
-        offset: [0, 8],
-        blur: 24,
+        offset: [0, 10],
+        blur: 28,
         spread: 0,
-        color: Color32::from_black_alpha(if dark { 120 } else { 40 }),
+        color: Color32::from_black_alpha(if dark { 140 } else { 44 }),
     };
-    // Zebra stripes and the status strip. In light mode this has to be darker
-    // than the white card it stripes: at 245 against a 255 card the rows were
-    // only 4% apart and the alternation was invisible, which is most of why the
-    // list looked washed out.
+    // A quiet surface tint for recessed fields and inactive areas. The list no
+    // longer uses zebra stripes; this is the field/popup fill now.
     v.faint_bg_color = if dark {
-        rgb(37, 37, 37)
+        rgb(27, 36, 48)
     } else {
-        rgb(247, 247, 247)
+        rgb(247, 250, 253)
     };
     v.extreme_bg_color = if dark {
-        rgb(26, 26, 26)
+        rgb(21, 28, 39)
     } else {
-        rgb(255, 255, 255)
+        rgb(246, 249, 253)
     };
     v.selection.bg_fill = if dark {
-        rgb(38, 79, 120)
+        rgb(30, 51, 80)
     } else {
-        rgb(205, 229, 255)
+        rgb(233, 242, 252)
     };
     v.selection.stroke = Stroke::new(1.0_f32, accent);
     v.hyperlink_color = accent;
@@ -379,40 +402,39 @@ fn fill(ctx: &egui::Context, mode: Mode) {
 /// Spacing and widget shapes shared by both palettes.
 fn tune(style: &mut egui::Style, mode: Mode) {
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    style.spacing.button_padding = egui::vec2(14.0, 7.0);
     // Show tooltips at once: the default half-second delay made the "?" hints
     // look like they did nothing at all when the pointer was only passing over.
     style.interaction.tooltip_delay = 0.0;
     style.spacing.window_margin = Margin::same(14);
     style.spacing.menu_margin = Margin::same(6);
-    style.visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
-    style.visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
-    style.visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    style.visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    style.visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    style.visuals.widgets.active.corner_radius = CornerRadius::same(8);
     let dark = mode.is_dark();
-    style.visuals.widgets.inactive.bg_stroke = Stroke::new(
-        1.0_f32,
-        if dark {
-            rgb(78, 78, 78)
-        } else {
-            rgb(222, 222, 222)
-        },
-    );
-    style.visuals.widgets.hovered.bg_fill = if dark {
-        rgb(58, 58, 58)
+    let border = if dark {
+        rgb(60, 74, 92)
     } else {
-        rgb(238, 242, 248)
+        rgb(213, 223, 234)
+    };
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border);
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border);
+    style.visuals.widgets.hovered.bg_fill = if dark {
+        rgb(40, 54, 71)
+    } else {
+        rgb(237, 244, 251)
     };
     style.visuals.widgets.hovered.bg_stroke =
         Stroke::new(1.0_f32, if dark { ACCENT_DARK } else { ACCENT_LIGHT });
     style.visuals.widgets.inactive.weak_bg_fill = if dark {
-        rgb(48, 48, 48)
+        rgb(30, 40, 53)
     } else {
         rgb(255, 255, 255)
     };
     style.visuals.widgets.hovered.weak_bg_fill = if dark {
-        rgb(60, 60, 60)
+        rgb(36, 48, 63)
     } else {
-        rgb(238, 242, 248)
+        rgb(243, 247, 252)
     };
     // Body text. egui's defaults are gray(80) light / gray(140) dark, which on
     // this app's surfaces measured 7.3:1 — readable, but visibly fainter than
@@ -425,7 +447,7 @@ fn tune(style: &mut egui::Style, mode: Mode) {
     // Emphasis is *not* expressed by a darker colour any more: at 27 the body
     // text is already within 1.2:1 of black, so `.strong()` had nothing left to
     // say. See [`emphasis`] — emphasis is a bold face now.
-    let body_text = if dark { rgb(229, 229, 229) } else { rgb(27, 27, 27) };
+    let body_text = if dark { rgb(230, 237, 246) } else { rgb(23, 32, 42) };
     style.visuals.widgets.noninteractive.fg_stroke.color = body_text;
     style.visuals.widgets.inactive.fg_stroke.color = body_text;
     // Hover feedback. `ghost_button` and `crumb_button` draw no frame at all, so
@@ -438,13 +460,11 @@ fn tune(style: &mut egui::Style, mode: Mode) {
     // `text_color().gamma_multiply(0.6)` and *then* painted at that alpha — two
     // separate attenuations, so it measured 2.96:1 on a white field and the
     // search box's placeholder was nearly invisible. Pinning an opaque value
-    // ends the double decay: 4.95:1 light, 6.66:1 dark, both on the field's own
-    // background. It stays lighter than body text, which is what a placeholder
-    // should be.
+    // ends the double decay. These values clear 4.5:1 on the field fill.
     style.visuals.weak_text_color = Some(if dark {
-        rgb(160, 160, 160)
+        rgb(154, 167, 184)
     } else {
-        rgb(112, 112, 112)
+        rgb(96, 108, 124)
     });
     // Turn off sub-pixel binning. It caches each glyph at up to four horizontal
     // fractional offsets so kerning looks even, and epaint's own docs say what
@@ -532,9 +552,9 @@ pub fn primary_button_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> e
     let (fill, ink) = if enabled {
         (ui.visuals().hyperlink_color, on_accent(ui))
     } else if dark {
-        (rgb(52, 52, 52), rgb(120, 120, 120))
+        (rgb(38, 48, 61), rgb(110, 125, 144))
     } else {
-        (rgb(238, 238, 238), rgb(150, 150, 150))
+        (rgb(232, 237, 243), rgb(152, 166, 182))
     };
     // A disabled button greys out; an enabled one keeps the readable pair above.
     let sense = if enabled {
@@ -545,8 +565,36 @@ pub fn primary_button_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> e
     ui.add(
         egui::Button::new(egui::RichText::new(text).color(ink))
             .fill(fill)
-            .corner_radius(CornerRadius::same(6))
+            .corner_radius(CornerRadius::same(8))
             .stroke(Stroke::NONE)
+            .sense(sense),
+    )
+}
+
+/// A quiet outlined button (white fill, hairline border) for the secondary
+/// toolbar action. The toolbar has one filled primary action; "Open archive"
+/// sits beside it as an outline, not a second accent fill.
+pub fn outline_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    outline_button_enabled(ui, text, true)
+}
+
+/// [`outline_button`] with an explicit enabled flag. The frame and colours come
+/// from the style, so the hover state is the same soft blue wash as every other
+/// control.
+pub fn outline_button_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    let ink = if enabled {
+        ui.visuals().text_color()
+    } else {
+        weak_text(ui)
+    };
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    ui.add(
+        egui::Button::new(egui::RichText::new(text).color(ink))
+            .corner_radius(CornerRadius::same(8))
             .sense(sense),
     )
 }
@@ -572,16 +620,6 @@ pub fn on_accent_color(dark: bool) -> Color32 {
         Color32::WHITE
     }
 }
-
-/// How far the accent fill reaches the progress bar's percentage label.
-///
-/// egui paints that label one `item_spacing` inside the track's left edge
-/// (~8 points) and at [`TEXT_BODY`] "100%" is ~34 points wide, so the fill has
-/// to cover ~42 of the bar's 360 points — 0.12 — before the whole label is on
-/// the accent. Below this the label is on the *track* and takes the track's
-/// ink instead; the two inks are equally readable, and the switch is invisible
-/// in normal use because the bar passes 15% within a few frames.
-pub const PROGRESS_LABEL_ON_FILL: f32 = 0.15;
 
 /// Subtle ghost button (no fill until hovered) for secondary actions.
 ///
@@ -643,17 +681,50 @@ pub fn chip(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
         egui::Button::new(egui::RichText::new(text).size(TEXT_BODY).color(text_color))
             .fill(fill)
             .stroke(stroke)
-            .corner_radius(CornerRadius::same(6))
+            .corner_radius(CornerRadius::same(7))
             .min_size(egui::vec2(0.0, CONTROL_H)),
     )
 }
 
+/// The small bordered language toggle in the toolbar ("EN" / "中文").
+pub fn lang_pill(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(36.0, 26.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let (fill, stroke) = if resp.hovered() {
+        (
+            ui.visuals().widgets.hovered.weak_bg_fill,
+            ui.visuals().hyperlink_color,
+        )
+    } else {
+        (
+            ui.visuals().faint_bg_color,
+            ui.visuals().widgets.inactive.bg_stroke.color,
+        )
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(6), fill);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(1.0_f32, stroke),
+        egui::StrokeKind::Inside,
+    );
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(11.0),
+        secondary(ui),
+    );
+    resp
+}
+
 /// A toolbar row drawn as a card strip matching the current theme.
 pub fn top_bar(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let fill = ui.visuals().window_fill;
+    let fill = ui.visuals().panel_fill;
     egui::Frame::NONE
         .fill(fill)
-        .inner_margin(Margin::symmetric(14, 10))
+        .inner_margin(Margin::symmetric(28, 12))
         .corner_radius(CornerRadius::ZERO)
         .stroke(Stroke::NONE)
         .show(ui, |ui| {
@@ -673,22 +744,28 @@ pub fn top_bar(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
 /// sides too, which boxed the strip in and left a second line a few points from
 /// the card's border.
 pub fn status_bar(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let fill = ui.visuals().window_fill;
+    let fill = ui.visuals().panel_fill;
     egui::Frame::NONE
         .fill(fill)
-        .inner_margin(Margin::symmetric(14, 6))
+        .inner_margin(Margin::symmetric(26, 6))
         .show(ui, add_contents);
 }
 
 /// A free-floating card surface (browser table, empty state, drop zone).
 pub fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     let fill = ui.visuals().window_fill;
-    let stroke = ui.visuals().widgets.inactive.bg_stroke.color;
+    let stroke = ui.visuals().window_stroke.color;
     egui::Frame::NONE
         .fill(fill)
-        .inner_margin(Margin::symmetric(10, 8))
-        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 6))
+        .corner_radius(CornerRadius::same(14))
         .stroke(Stroke::new(1.0_f32, stroke))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(if ui.visuals().dark_mode { 80 } else { 18 }),
+        })
         .show(ui, add_contents);
 }
 
@@ -714,12 +791,12 @@ const LABEL_GAP: f32 = 4.0;
 pub const FIELD_GAP: f32 = 16.0;
 /// Height of every form control — a text field, a button, a chip.
 ///
-/// Windows uses 32 at its 14-point body text; this app's body is 13, so 28
-/// keeps the same optical proportion on the same 4-point grid. It also bounds
-/// the type scale from above: a Segoe UI line is 1.330× its point size, and
+/// Windows uses 32 at its 14-point body text, and with a 13-point body this is
+/// the same optical proportion on the same 4-point grid. It also bounds the
+/// type scale from above: a Segoe UI line is 1.330× its point size, and
 /// `button_padding.y` below derives from a 20-point text line, so any size past
-/// ~15 would make a button taller than the 28-point field beside it.
-pub const CONTROL_H: f32 = 28.0;
+/// ~15 would make a button taller than the 32-point field beside it.
+pub const CONTROL_H: f32 = 32.0;
 
 /// One labelled control: caption, optional help mark, then the control itself
 /// stretched to the full width.
@@ -809,11 +886,11 @@ pub fn caption(ui: &mut egui::Ui, label: &str) {
 /// inside belong together, so the gaps between rows can stay small and the
 /// page never becomes a wall of evenly spaced, unrelated lines.
 pub fn group(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let stroke = ui.visuals().widgets.inactive.bg_stroke.color;
+    let stroke = ui.visuals().window_stroke.color;
     egui::Frame::NONE
         .fill(ui.visuals().window_fill)
-        .inner_margin(Margin::symmetric(16, 14))
-        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(18, 16))
+        .corner_radius(CornerRadius::same(12))
         .stroke(Stroke::new(1.0_f32, stroke))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -824,9 +901,9 @@ pub fn group(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
 
 /// A small section heading above a group.
 pub fn section(ui: &mut egui::Ui, title: &str) {
-    // 24 above, 8 below: the heading has to belong to the group under it more
+    // 18 above, 8 below: the heading has to belong to the group under it more
     // than to the group over it, and that distance is what says so.
-    ui.add_space(20.0);
+    ui.add_space(18.0);
     ui.label(emphasis(title).size(TEXT_SECTION));
     ui.add_space(8.0);
 }
@@ -837,18 +914,45 @@ pub fn section(ui: &mut egui::Ui, title: &str) {
 /// stated as one colour so every caller's contrast is checkable without knowing
 /// which surface it lands on.
 ///
-/// Both values are chosen against the *hardest* surface in their theme, which
-/// is the selection fill (a row's size and mtime columns are drawn in this
-/// colour and can be selected): rgb(84) on rgb(205,229,255) is 5.86:1 and
-/// rgb(190) on rgb(38,79,120) is 4.57:1 — both clear of 4.5:1 at 12-point. They
-/// also keep a real step below body text (ΔL* 25.9 light, 13.9 dark), because a
-/// secondary colour that sits within a couple of L* of the body value stops
-/// reading as secondary at all.
+/// Both values are chosen against the *hardest* surfaces in their theme: the
+/// card, the page, and the selected-row fill (a row's size and mtime columns are
+/// drawn in this colour and can be selected). Light `#606C7C` is 5.34:1 on
+/// white, 4.72:1 on the selection fill and 4.75:1 on the page; dark
+/// `#9AA7B8` is 6.6:1 on the card and 5.1:1 on selection.
 pub fn secondary(ui: &egui::Ui) -> egui::Color32 {
     if ui.visuals().dark_mode {
-        rgb(190, 190, 190)
+        rgb(154, 167, 184)
     } else {
-        rgb(84, 84, 84)
+        rgb(96, 108, 124)
+    }
+}
+
+/// The 1 pt outline around a selected row. It sits one step stronger than the
+/// selection fill and keeps the row recognisable when the list loses focus.
+pub fn selection_border(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        rgb(54, 82, 114)
+    } else {
+        rgb(201, 221, 243)
+    }
+}
+
+/// The quiet rule between rows and around inset panels.
+pub fn divider(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        rgb(35, 46, 60)
+    } else {
+        rgb(238, 242, 247)
+    }
+}
+
+/// The empty part of a progress bar. A dedicated token because the track has to
+/// stay visible against the white dialog while the blue fill rolls over it.
+pub fn progress_track(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        rgb(33, 44, 58)
+    } else {
+        rgb(231, 238, 247)
     }
 }
 
@@ -1045,15 +1149,6 @@ mod tests {
             let measured = ratio(v.text_color(), v.extreme_bg_color);
             assert!(measured >= 4.5, "{label}: track ink is {measured:.2}:1");
         }
-    }
-
-    /// [`PROGRESS_LABEL_ON_FILL`] has to be past the point where the fill
-    /// actually reaches the label's end: 360-point bar, label starts one
-    /// `item_spacing` in, "100%" is ~34 points wide at [`TEXT_BODY`].
-    #[test]
-    fn the_threshold_puts_the_label_on_the_fill_not_the_track() {
-        let label_reach = 8.0 + 34.0;
-        assert!(PROGRESS_LABEL_ON_FILL * 360.0 > label_reach);
     }
 
     /// The font guard must reject anything epaint would panic on. `ttcf`

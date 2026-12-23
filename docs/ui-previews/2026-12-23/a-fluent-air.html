@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>ZipNest · A 澄空 / Fluent Air</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 1440px;
+    height: 940px;
+    overflow: hidden;
+  }
+  body {
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    color: #17202A;
+    background: #D8E0EA;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    font-kerning: normal;
+  }
+  button {
+    font-family: inherit;
+    appearance: none;
+    -webkit-appearance: none;
+    cursor: default;
+  }
+  svg { display: block; }
+
+  /* ---------- Canvas & direction label ---------- */
+  .canvas {
+    position: relative;
+    width: 1440px;
+    height: 940px;
+    background: #D8E0EA;
+    overflow: hidden;
+  }
+  .dir-label {
+    position: absolute;
+    top: 19px;
+    left: 44px;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    white-space: nowrap;
+  }
+  .dir-key {
+    width: 19px;
+    height: 19px;
+    border-radius: 5px;
+    background: #1D2835;
+    color: #F5F8FB;
+    font-size: 10px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    letter-spacing: 0;
+  }
+  .dir-zh {
+    font-size: 12px;
+    font-weight: 600;
+    color: #2F4257;
+    letter-spacing: .14em;
+  }
+  .dir-dot {
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: #8C9CAE;
+    margin: 0 3px;
+  }
+  .dir-en {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #6C8095;
+    letter-spacing: .16em;
+  }
+
+  /* ---------- App window ---------- */
+  .win {
+    position: absolute;
+    left: 40px;
+    top: 54px;
+    width: 1360px;
+    height: 852px;
+    background: #EEF2F7;
+    border: 1px solid rgba(23, 32, 42, .12);
+    border-radius: 12px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    box-shadow:
+      0 2px 6px rgba(23, 32, 42, .08),
+      0 14px 28px -12px rgba(23, 32, 42, .20),
+      0 34px 64px -22px rgba(23, 32, 42, .34);
+  }
+
+  /* ---------- Title bar ---------- */
+  .titlebar {
+    flex: 0 0 48px;
+    display: flex;
+    align-items: center;
+    padding-left: 16px;
+  }
+  .tb-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .tb-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #1C2734;
+    letter-spacing: .01em;
+    line-height: 1;
+  }
+  .tb-caps {
+    margin-left: auto;
+    display: flex;
+    height: 48px;
+  }
+  .cap {
+    width: 46px;
+    height: 48px;
+    display: grid;
+    place-items: center;
+    color: #283543;
+  }
+  .cap svg { width: 16px; height: 16px; }
+
+  /* ---------- Toolbar ---------- */
+  .toolbar {
+    flex: 0 0 58px;
+    padding: 0 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .tb-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tb-right { gap: 5px; }
+
+  .btn {
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0 13px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #26323F;
+    font-size: 13.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    letter-spacing: .005em;
+  }
+  .btn svg { flex: none; }
+  .btn-outline {
+    background: #FFFFFF;
+    border-color: #D5DFEA;
+    color: #1A2431;
+    padding: 0 14px;
+    box-shadow: 0 1px 1px rgba(23, 32, 42, .04);
+  }
+  .btn-outline svg { color: #3E5266; }
+  .btn-ghost { color: #2C3947; padding: 0 11px; }
+  .btn-ghost svg { color: #5D6E81; }
+  .btn-primary {
+    background: #0A64C2;
+    border-color: #0A64C2;
+    color: #FFFFFF;
+    font-weight: 600;
+    padding: 0 16px;
+    box-shadow: 0 1px 2px rgba(10, 100, 194, .28);
+  }
+  .btn-primary svg { color: #FFFFFF; }
+  .btn-muted { color: #55667A; }
+  .btn-muted svg { color: #6C7C8F; }
+  .vsep {
+    width: 1px;
+    height: 22px;
+    background: #D8E1EB;
+    margin: 0 6px;
+  }
+  .util { padding: 0 9px; color: #43556A; font-size: 13px; }
+  .util svg { color: #5D6E81; }
+  .lang {
+    height: 26px;
+    padding: 0 9px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 6px;
+    border: 1px solid #D5DFEA;
+    background: #F7FAFD;
+    color: #43556A;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .06em;
+    line-height: 1;
+  }
+
+  /* ---------- Archive summary strip ---------- */
+  .strip {
+    position: relative;
+    flex: 0 0 68px;
+    padding: 0 28px;
+    display: flex;
+    align-items: center;
+  }
+  .strip-halo {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(440px 92px at 200px 50%, #E2EDFA 0%, rgba(226, 237, 250, 0) 72%);
+    pointer-events: none;
+  }
+  .strip-inner {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .tile {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: #FFFFFF;
+    border: 1px solid #DCE5EF;
+    box-shadow: 0 1px 2px rgba(23, 32, 42, .05);
+    display: grid;
+    place-items: center;
+  }
+  .arc-title {
+    margin-left: 14px;
+    font-size: 22px;
+    font-weight: 600;
+    color: #131C27;
+    letter-spacing: -.015em;
+    line-height: 1.1;
+  }
+  .chip {
+    margin-left: 10px;
+    height: 22px;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    background: #E7F0FB;
+    border: 1px solid #C6DBF3;
+    color: #0A64C2;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: .09em;
+    line-height: 1;
+  }
+
+  /* ---------- File list card ---------- */
+  .card {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 4px 20px 12px;
+    background: #FFFFFF;
+    border: 1px solid #E0E7F0;
+    border-radius: 14px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    box-shadow:
+      0 1px 2px rgba(23, 32, 42, .04),
+      0 10px 26px -12px rgba(23, 32, 42, .12);
+  }
+  .navbar {
+    flex: 0 0 56px;
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid #E8EEF5;
+  }
+  .navbtn {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    color: #5B6C80;
+    margin-right: 4px;
+  }
+  .navbtn.back { color: #8492A3; }
+  .crumb {
+    margin-left: 10px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #18222E;
+    letter-spacing: .005em;
+  }
+  .search {
+    margin-left: auto;
+    width: 296px;
+    height: 34px;
+    border-radius: 999px;
+    background: #F3F6FA;
+    border: 1px solid #E1E8F1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 13px;
+  }
+  .search svg { width: 15px; height: 15px; color: #7C8B9C; flex: none; }
+  .search .ph {
+    font-size: 13px;
+    color: #8C99AA;
+    letter-spacing: .005em;
+    white-space: nowrap;
+    line-height: 1;
+  }
+
+  .rg {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 88px 160px 64px;
+    column-gap: 24px;
+    align-items: center;
+  }
+  .thead {
+    flex: 0 0 42px;
+    padding: 0 24px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #7C8A9B;
+    letter-spacing: .02em;
+    border-bottom: 1px solid #E8EEF5;
+  }
+  .c-size { text-align: right; }
+  .c-time { text-align: left; }
+  .c-enc { text-align: center; }
+
+  .tbody { padding-top: 6px; }
+  .row {
+    position: relative;
+    height: 52px;
+    margin: 0 8px;
+    padding: 0 16px;
+    border-radius: 8px;
+    border-bottom: 1px solid #F0F3F7;
+    font-size: 13px;
+    color: #5B6B7E;
+  }
+  .row:last-child { border-bottom-color: transparent; }
+  .row.hover {
+    background: #F3F7FC;
+    border-bottom-color: transparent;
+  }
+  .row.hover .fname { color: #142030; }
+  .row.selected {
+    background: #E9F2FC;
+    border-bottom-color: transparent;
+    box-shadow: inset 0 0 0 1px #C9DDF3;
+  }
+  .row.selected::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 50%;
+    width: 3px;
+    height: 22px;
+    margin-top: -11px;
+    border-radius: 2px;
+    background: #0A64C2;
+  }
+  .c-name {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .fname {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: #1B2633;
+    letter-spacing: .005em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .row.selected .fname { font-weight: 600; color: #111B26; }
+  .row .c-size, .row .c-time {
+    font-size: 13px;
+    color: #5B6B7E;
+    font-variant-numeric: tabular-nums;
+  }
+  .row.selected .c-size, .row.selected .c-time { color: #42576D; }
+
+  .badge {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    border-radius: 6px;
+    border: 1px solid;
+    display: grid;
+    place-items: center;
+    font-size: 8px;
+    font-weight: 700;
+    letter-spacing: .01em;
+    line-height: 1;
+  }
+  .b-zip    { background: #E8F1FB; border-color: #C9DCF2; color: #0A64C2; }
+  .b-folder { background: #FBF3E3; border-color: #F0DFBD; }
+  .b-slate  { background: #EEF1F5; border-color: #DAE1EA; color: #4C5D71; }
+  .b-pdf    { background: #FBEDEC; border-color: #F1D0CE; color: #B13A38; }
+  .b-png    { background: #F1EEFB; border-color: #DCD4F2; color: #6750B5; }
+  .b-exe    { background: #EAEDF0; border-color: #D2D8E0; color: #2B3746; }
+
+  /* ---------- Status bar ---------- */
+  .status {
+    flex: 0 0 38px;
+    padding: 0 26px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #627286;
+    letter-spacing: .01em;
+  }
+  .status-right {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+  }
+</style>
+</head>
+<body>
+<div class="canvas">
+
+  <div class="dir-label">
+    <span class="dir-key">A</span>
+    <span class="dir-zh">澄空</span>
+    <span class="dir-dot"></span>
+    <span class="dir-en">FLUENT AIR</span>
+  </div>
+
+  <div class="win">
+
+    <!-- Title bar -->
+    <div class="titlebar">
+      <div class="tb-left">
+        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+          <rect width="18" height="18" rx="5" fill="#0A64C2"/>
+          <path d="M5.2 5.1h7.6v1.7L9 10.65h3.8v1.75H5.2v-1.7L9 6.8H5.2V5.1Z" fill="#FFFFFF"/>
+        </svg>
+        <span class="tb-title">ZipNest 解压缩</span>
+      </div>
+      <div class="tb-caps">
+        <div class="cap" aria-label="最小化">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M3.5 8.5h9"/></svg>
+        </div>
+        <div class="cap" aria-label="最大化">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="3.6" y="3.6" width="8.8" height="8.8" rx="0.6"/></svg>
+        </div>
+        <div class="cap" aria-label="关闭">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M3.9 3.9l8.2 8.2M12.1 3.9l-8.2 8.2"/></svg>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toolbar -->
+    <div class="toolbar">
+      <div class="tb-group">
+        <button type="button" class="btn btn-outline">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 14l1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg>
+          打开压缩包
+        </button>
+        <button type="button" class="btn btn-ghost">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="4.5" rx="1"/><path d="M4.5 8v10.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8"/><path d="M10 12.5h4"/></svg>
+          新建压缩包
+        </button>
+        <span class="vsep"></span>
+        <button type="button" class="btn btn-primary">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v9.8"/><path d="m8.2 9.6 3.8 3.8 3.8-3.8"/><path d="M4.5 16.2v1.6a2.7 2.7 0 0 0 2.7 2.7h9.6a2.7 2.7 0 0 0 2.7-2.7v-1.6"/></svg>
+          开始解压
+        </button>
+        <button type="button" class="btn btn-ghost btn-muted">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"/><path d="m8.5 12.1 2.3 2.3 4.7-4.8"/></svg>
+          测试
+        </button>
+      </div>
+      <div class="tb-group tb-right">
+        <button type="button" class="btn btn-ghost util">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.74v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+          设置
+        </button>
+        <span class="lang">EN</span>
+        <button type="button" class="btn btn-ghost util">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+          支持我们
+        </button>
+      </div>
+    </div>
+
+    <!-- Archive summary strip -->
+    <div class="strip">
+      <div class="strip-halo"></div>
+      <div class="strip-inner">
+        <div class="tile">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#0A64C2" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3.5" y="4" width="17" height="16" rx="3"/>
+            <path d="M3.5 8.6h17"/>
+            <path d="M12 8.6V20"/>
+            <path d="M9.8 11.2h4.4M9.8 14.3h4.4"/>
+          </svg>
+        </div>
+        <span class="arc-title">demo.zip</span>
+        <span class="chip">ZIP</span>
+      </div>
+    </div>
+
+    <!-- File list card -->
+    <div class="card">
+      <div class="navbar">
+        <button type="button" class="navbtn back" aria-label="后退">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6-6 6 6 6"/></svg>
+        </button>
+        <button type="button" class="navbtn" aria-label="上一级">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5.5"/><path d="m6.2 11.3 5.8-5.8 5.8 5.8"/></svg>
+        </button>
+        <span class="crumb">全部文件</span>
+        <div class="search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.4"/><path d="m19.6 19.6-4.2-4.2"/></svg>
+          <span class="ph">搜索压缩包内的文件…</span>
+        </div>
+      </div>
+
+      <div class="thead rg">
+        <div>名称</div>
+        <div class="c-size">大小</div>
+        <div class="c-time">修改时间</div>
+        <div class="c-enc">加密</div>
+      </div>
+
+      <div class="tbody">
+        <div class="row rg">
+          <div class="c-name"><span class="badge b-zip">ZIP</span><span class="fname">archive.zip</span></div>
+          <div class="c-size">163 B</div>
+          <div class="c-time">2026-09-30 19:51</div>
+          <div class="c-enc"></div>
+        </div>
+        <div class="row rg">
+          <div class="c-name"><span class="badge b-folder"><svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.7 4.5C1.7 3.7 2.3 3.1 3.1 3.1H5.6C6 3.1 6.4 3.3 6.7 3.6L7.8 4.7H12.9C13.7 4.7 14.3 5.3 14.3 6.1V11.6C14.3 12.4 13.7 13 12.9 13H3.1C2.3 13 1.7 12.4 1.7 11.6Z" fill="#B7791F"/></svg></span><span class="fname">docs</span></div>
+          <div class="c-size">文件夹</div>
+          <div class="c-time">2026-10-04 16:33</div>
+          <div class="c-enc"></div>
+        </div>
+        <div class="row rg">
+          <div class="c-name"><span class="badge b-folder"><svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.7 4.5C1.7 3.7 2.3 3.1 3.1 3.1H5.6C6 3.1 6.4 3.3 6.7 3.6L7.8 4.7H12.9C13.7 4.7 14.3 5.3 14.3 6.1V11.6C14.3 12.4 13.7 13 12.9 13H3.1C2.3 13 1.7 12.4 1.7 11.6Z" fill="#B7791F"/></svg></span><span class="fname">empty-folder</span></div>
+          <div class="c-size">文件夹</div>
+          <div class="c-time">2026-10-04 16:33</div>
+          <div class="c-enc"></div>
+        </div>
+        <div class="row rg">
+          <div class="c-name"><span class="badge b-slate">MD</span><span class="fname">notes.md</span></div>
+          <div class="c-size">12 B</div>
+          <div class="c-time">2026-10-04 16:33</div>
+          <div class="c-enc"></div>
+        </div>
+        <div class="row rg">
+          <div class="c-name"><span class="badge b-slate">TXT</span><span class="fname">readme.txt</span></div>
+          <div class="c-size">18 B</div>
+          <div class="c-time">2026-10-04 16:33</div>
+          <div class="c-enc"></div>
+        </div>
+        <div class="row rg selected">
+          <div class="c-name"><span class="badge b-pdf">PDF</span><span class="fname">report.pdf</span></div>
+          <div class="c-size">2 KB</div>
+          <div class="c-time">2026-10-04 16:33</div>
+          <div class="c-enc"></div>
+        </div>
+        <div class="row rg">
+          <div class="c-name"><span class="badge b-png">PNG</span><span class="fname">screenshot.png</span></div>
+          <div class="c-size">106 KB</div>
+          <div class="c-time">2026-10-04 14:39</div>
+          <div class="c-enc"></div>
+        </div>
+        <div class="row rg hover">
+          <div class="c-name"><span class="badge b-exe">EXE</span><span class="fname">setup.exe</span></div>
+          <div class="c-size">3.7 MB</div>
+          <div class="c-time">2026-10-04 16:04</div>
+          <div class="c-enc"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Status bar -->
+    <div class="status">
+      <span>8 个项目</span>
+      <div class="status-right">
+        <span>检查更新</span>
+        <span>支持我们</span>
+      </div>
+    </div>
+
+  </div>
+</div>
+</body>
+</html>

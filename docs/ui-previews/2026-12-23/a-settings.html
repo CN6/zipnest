@@ -1,0 +1,807 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>ZipNest · A 澄空 / Fluent Air — 设置</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 1440px;
+    height: 940px;
+    overflow: hidden;
+  }
+  body {
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    color: #17202A;
+    background: #D8E0EA;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    font-kerning: normal;
+  }
+  button {
+    font-family: inherit;
+    appearance: none;
+    -webkit-appearance: none;
+    cursor: default;
+  }
+  svg { display: block; }
+
+  /* ---------- Canvas & direction label ---------- */
+  .canvas {
+    position: relative;
+    width: 1440px;
+    height: 940px;
+    background: #D8E0EA;
+    overflow: hidden;
+  }
+  .dir-label {
+    position: absolute;
+    top: 19px;
+    left: 44px;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    white-space: nowrap;
+  }
+  .dir-key {
+    width: 19px;
+    height: 19px;
+    border-radius: 5px;
+    background: #1D2835;
+    color: #F5F8FB;
+    font-size: 10px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    letter-spacing: 0;
+  }
+  .dir-zh {
+    font-size: 12px;
+    font-weight: 600;
+    color: #2F4257;
+    letter-spacing: .14em;
+  }
+  .dir-dot {
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: #8C9CAE;
+    margin: 0 3px;
+  }
+  .dir-en {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #6C8095;
+    letter-spacing: .16em;
+  }
+
+  /* ---------- App window ---------- */
+  .win {
+    position: absolute;
+    left: 40px;
+    top: 54px;
+    width: 1360px;
+    height: 852px;
+    background: #EEF2F7;
+    border: 1px solid rgba(23, 32, 42, .12);
+    border-radius: 12px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    box-shadow:
+      0 2px 6px rgba(23, 32, 42, .08),
+      0 14px 28px -12px rgba(23, 32, 42, .20),
+      0 34px 64px -22px rgba(23, 32, 42, .34);
+  }
+
+  /* ---------- Title bar ---------- */
+  .titlebar {
+    flex: 0 0 48px;
+    display: flex;
+    align-items: center;
+    padding-left: 16px;
+  }
+  .tb-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .tb-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #1C2734;
+    letter-spacing: .01em;
+    line-height: 1;
+  }
+  .tb-caps {
+    margin-left: auto;
+    display: flex;
+    height: 48px;
+  }
+  .cap {
+    width: 46px;
+    height: 48px;
+    display: grid;
+    place-items: center;
+    color: #283543;
+  }
+  .cap svg { width: 16px; height: 16px; }
+
+  /* ---------- Toolbar ---------- */
+  .toolbar {
+    flex: 0 0 58px;
+    padding: 0 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .tb-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tb-right { gap: 5px; }
+
+  .btn {
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0 13px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #26323F;
+    font-size: 13.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    letter-spacing: .005em;
+  }
+  .btn svg { flex: none; }
+  .btn-outline {
+    background: #FFFFFF;
+    border-color: #D5DFEA;
+    color: #1A2431;
+    padding: 0 14px;
+    box-shadow: 0 1px 1px rgba(23, 32, 42, .04);
+  }
+  .btn-outline svg { color: #3E5266; }
+  .btn-ghost { color: #2C3947; padding: 0 11px; }
+  .btn-ghost svg { color: #5D6E81; }
+  .btn-primary {
+    background: #0A64C2;
+    border-color: #0A64C2;
+    color: #FFFFFF;
+    font-weight: 600;
+    padding: 0 16px;
+    box-shadow: 0 1px 2px rgba(10, 100, 194, .28);
+  }
+  .btn-primary svg { color: #FFFFFF; }
+  .btn-muted { color: #55667A; }
+  .btn-muted svg { color: #6C7C8F; }
+  .vsep {
+    width: 1px;
+    height: 22px;
+    background: #D8E1EB;
+    margin: 0 6px;
+  }
+  .util { padding: 0 9px; color: #43556A; font-size: 13px; }
+  .util svg { color: #5D6E81; }
+  .lang {
+    height: 26px;
+    padding: 0 9px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 6px;
+    border: 1px solid #D5DFEA;
+    background: #F7FAFD;
+    color: #43556A;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .06em;
+    line-height: 1;
+  }
+
+  /* ---------- Archive summary strip ---------- */
+  .strip {
+    position: relative;
+    flex: 0 0 68px;
+    padding: 0 28px;
+    display: flex;
+    align-items: center;
+  }
+  .strip-halo {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(440px 92px at 200px 50%, #E2EDFA 0%, rgba(226, 237, 250, 0) 72%);
+    pointer-events: none;
+  }
+  .strip-inner {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .tile {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: #FFFFFF;
+    border: 1px solid #DCE5EF;
+    box-shadow: 0 1px 2px rgba(23, 32, 42, .05);
+    display: grid;
+    place-items: center;
+  }
+  .arc-title {
+    margin-left: 14px;
+    font-size: 22px;
+    font-weight: 600;
+    color: #131C27;
+    letter-spacing: -.015em;
+    line-height: 1.1;
+  }
+  .chip {
+    margin-left: 10px;
+    height: 22px;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    background: #E7F0FB;
+    border: 1px solid #C6DBF3;
+    color: #0A64C2;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: .09em;
+    line-height: 1;
+  }
+
+  /* ---------- File list card ---------- */
+  .card {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 4px 20px 12px;
+    background: #FFFFFF;
+    border: 1px solid #E0E7F0;
+    border-radius: 14px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    box-shadow:
+      0 1px 2px rgba(23, 32, 42, .04),
+      0 10px 26px -12px rgba(23, 32, 42, .12);
+  }
+  .navbar {
+    flex: 0 0 56px;
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid #E8EEF5;
+  }
+  .navbtn {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    color: #5B6C80;
+    margin-right: 4px;
+  }
+  .navbtn.back { color: #8492A3; }
+  .crumb {
+    margin-left: 10px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #18222E;
+    letter-spacing: .005em;
+  }
+  .search {
+    margin-left: auto;
+    width: 296px;
+    height: 34px;
+    border-radius: 999px;
+    background: #F3F6FA;
+    border: 1px solid #E1E8F1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 13px;
+  }
+  .search svg { width: 15px; height: 15px; color: #7C8B9C; flex: none; }
+  .search .ph {
+    font-size: 13px;
+    color: #8C99AA;
+    letter-spacing: .005em;
+    white-space: nowrap;
+    line-height: 1;
+  }
+
+  .rg {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 88px 160px 64px;
+    column-gap: 24px;
+    align-items: center;
+  }
+  .thead {
+    flex: 0 0 42px;
+    padding: 0 24px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #7C8A9B;
+    letter-spacing: .02em;
+    border-bottom: 1px solid #E8EEF5;
+  }
+  .c-size { text-align: right; }
+  .c-time { text-align: left; }
+  .c-enc { text-align: center; }
+
+  .tbody { padding-top: 6px; }
+  .row {
+    position: relative;
+    height: 52px;
+    margin: 0 8px;
+    padding: 0 16px;
+    border-radius: 8px;
+    border-bottom: 1px solid #F0F3F7;
+    font-size: 13px;
+    color: #5B6B7E;
+  }
+  .row:last-child { border-bottom-color: transparent; }
+  .row.hover {
+    background: #F3F7FC;
+    border-bottom-color: transparent;
+  }
+  .row.hover .fname { color: #142030; }
+  .row.selected {
+    background: #E9F2FC;
+    border-bottom-color: transparent;
+    box-shadow: inset 0 0 0 1px #C9DDF3;
+  }
+  .row.selected::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 50%;
+    width: 3px;
+    height: 22px;
+    margin-top: -11px;
+    border-radius: 2px;
+    background: #0A64C2;
+  }
+  .c-name {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .fname {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: #1B2633;
+    letter-spacing: .005em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .row.selected .fname { font-weight: 600; color: #111B26; }
+  .row .c-size, .row .c-time {
+    font-size: 13px;
+    color: #5B6B7E;
+    font-variant-numeric: tabular-nums;
+  }
+  .row.selected .c-size, .row.selected .c-time { color: #42576D; }
+
+  .badge {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    border-radius: 6px;
+    border: 1px solid;
+    display: grid;
+    place-items: center;
+    font-size: 8px;
+    font-weight: 700;
+    letter-spacing: .01em;
+    line-height: 1;
+  }
+  .b-zip    { background: #E8F1FB; border-color: #C9DCF2; color: #0A64C2; }
+  .b-folder { background: #FBF3E3; border-color: #F0DFBD; }
+  .b-slate  { background: #EEF1F5; border-color: #DAE1EA; color: #4C5D71; }
+  .b-pdf    { background: #FBEDEC; border-color: #F1D0CE; color: #B13A38; }
+  .b-png    { background: #F1EEFB; border-color: #DCD4F2; color: #6750B5; }
+  .b-exe    { background: #EAEDF0; border-color: #D2D8E0; color: #2B3746; }
+
+  /* ---------- Status bar ---------- */
+  .status {
+    flex: 0 0 38px;
+    padding: 0 26px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #627286;
+    letter-spacing: .01em;
+  }
+  .status-right {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+  }
+
+  /* ---------- Settings page ---------- */
+  .pagehead {
+    flex: 0 0 76px;
+    padding: 0 28px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .backbtn {
+    height: 32px;
+    padding: 0 11px 0 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #43556A;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .backbtn svg { color: #5D6E81; }
+  .page-title {
+    font-size: 22px;
+    font-weight: 600;
+    color: #131C27;
+    letter-spacing: -.015em;
+    line-height: 1;
+  }
+  .page-sub {
+    margin-left: 4px;
+    padding-left: 14px;
+    border-left: 1px solid #D8E1EB;
+    font-size: 12.5px;
+    color: #67788B;
+    line-height: 1.2;
+  }
+  .page-ver {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: #7A899B;
+    letter-spacing: .015em;
+  }
+  .settings-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 0 28px;
+    display: flex;
+    justify-content: center;
+  }
+  .settings-col {
+    width: 900px;
+    padding-top: 4px;
+  }
+  .set-section {
+    margin-top: 18px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #3A4C60;
+    letter-spacing: .02em;
+  }
+  .set-card {
+    margin-top: 8px;
+    background: #FFFFFF;
+    border: 1px solid #E0E7F0;
+    border-radius: 12px;
+    box-shadow: 0 1px 2px rgba(23, 32, 42, .035);
+    padding: 0 18px;
+  }
+  .set-row {
+    min-height: 54px;
+    padding: 9px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 22px;
+    border-bottom: 1px solid #EEF2F7;
+  }
+  .set-row:last-child { border-bottom: 0; }
+  .set-copy { min-width: 0; }
+  .set-label {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: #1B2633;
+    line-height: 1.25;
+  }
+  .set-hint {
+    margin-top: 3px;
+    font-size: 11.5px;
+    color: #7A899B;
+    line-height: 1.35;
+  }
+  .set-control {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .chips { display: flex; align-items: center; gap: 4px; }
+  .chip-btn {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 7px;
+    border: 1px solid #DCE5EF;
+    background: #FFFFFF;
+    color: #43556A;
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .chip-btn.on {
+    background: #0A64C2;
+    border-color: #0A64C2;
+    color: #FFFFFF;
+    box-shadow: 0 1px 2px rgba(10, 100, 194, .22);
+  }
+  .input-shell {
+    height: 32px;
+    border-radius: 8px;
+    border: 1px solid #D5DFEA;
+    background: #F9FBFE;
+    display: flex;
+    align-items: center;
+    padding: 0 11px;
+    font-size: 13px;
+    color: #26323F;
+  }
+  .input-shell.path { width: 340px; }
+  .input-shell.num { width: 126px; justify-content: flex-end; font-variant-numeric: tabular-nums; }
+  .unit {
+    font-size: 12.5px;
+    color: #66768A;
+    margin-left: 2px;
+  }
+  .btn-browse {
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 8px;
+    border: 1px solid #D5DFEA;
+    background: #FFFFFF;
+    color: #26323F;
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .switch {
+    width: 40px; height: 23px;
+    border-radius: 999px;
+    background: #0A64C2;
+    position: relative;
+    flex: none;
+  }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 3px; right: 3px;
+    width: 17px; height: 17px;
+    border-radius: 50%;
+    background: #FFFFFF;
+    box-shadow: 0 1px 2px rgba(10, 30, 50, .25);
+  }
+  .switch.off { background: #CBD6E2; }
+  .switch.off::after { left: 3px; right: auto; }
+  .fmt-note {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .fmt-pill {
+    height: 25px;
+    padding: 0 9px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 6px;
+    border: 1px solid #D5E4F6;
+    background: #F1F7FE;
+    color: #235C9E;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .05em;
+  }
+  .pagefoot {
+    flex: 0 0 62px;
+    padding: 0 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-top: 1px solid #E1E8F1;
+    background: #F7FAFD;
+  }
+  .foot-note {
+    font-size: 12px;
+    color: #708196;
+  }
+  .foot-actions { display: flex; gap: 8px; }
+  .foot-actions .btn { height: 36px; }
+  .saved-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: #66768A;
+  }
+</style>
+</head>
+<body>
+<div class="canvas">
+
+  <div class="dir-label">
+    <span class="dir-key">A</span>
+    <span class="dir-zh">澄空</span>
+    <span class="dir-dot"></span>
+    <span class="dir-en">FLUENT AIR</span>
+  </div>
+
+  <div class="win">
+
+    <!-- Title bar -->
+    <div class="titlebar">
+      <div class="tb-left">
+        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+          <rect width="18" height="18" rx="5" fill="#0A64C2"/>
+          <path d="M5.2 5.1h7.6v1.7L9 10.65h3.8v1.75H5.2v-1.7L9 6.8H5.2V5.1Z" fill="#FFFFFF"/>
+        </svg>
+        <span class="tb-title">ZipNest 解压缩</span>
+      </div>
+      <div class="tb-caps">
+        <div class="cap" aria-label="最小化">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M3.5 8.5h9"/></svg>
+        </div>
+        <div class="cap" aria-label="最大化">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="3.6" y="3.6" width="8.8" height="8.8" rx="0.6"/></svg>
+        </div>
+        <div class="cap" aria-label="关闭">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M3.9 3.9l8.2 8.2M12.1 3.9l-8.2 8.2"/></svg>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings page header -->
+    <div class="pagehead">
+      <button type="button" class="backbtn">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6-6 6 6 6"/></svg>
+        返回
+      </button>
+      <span class="page-title">设置</span>
+      <span class="page-sub">管理外观、解压行为和系统集成</span>
+      <span class="page-ver">ZipNest 0.5.10</span>
+    </div>
+
+    <!-- Settings content -->
+    <div class="settings-body">
+      <div class="settings-col">
+
+        <div class="set-section">常规</div>
+        <div class="set-card">
+          <div class="set-row">
+            <div class="set-copy">
+              <div class="set-label">语言</div>
+              <div class="set-hint">界面文字会立即切换，不需要重启。</div>
+            </div>
+            <div class="set-control chips">
+              <button type="button" class="chip-btn">跟随系统</button>
+              <button type="button" class="chip-btn on">简体中文</button>
+              <button type="button" class="chip-btn">English</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <div class="set-copy">
+              <div class="set-label">外观</div>
+              <div class="set-hint">跟随系统时，Windows 切换深浅色 ZipNest 也会跟着变。</div>
+            </div>
+            <div class="set-control chips">
+              <button type="button" class="chip-btn">跟随系统</button>
+              <button type="button" class="chip-btn on">浅色</button>
+              <button type="button" class="chip-btn">深色</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <div class="set-copy">
+              <div class="set-label">界面缩放</div>
+              <div class="set-hint">字体和控件一起放大，适合高分屏。</div>
+            </div>
+            <div class="set-control chips">
+              <button type="button" class="chip-btn">100%</button>
+              <button type="button" class="chip-btn on">125%</button>
+              <button type="button" class="chip-btn">150%</button>
+              <button type="button" class="chip-btn">175%</button>
+              <button type="button" class="chip-btn">200%</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="set-section">解压</div>
+        <div class="set-card">
+          <div class="set-row">
+            <div class="set-copy">
+              <div class="set-label">默认解压目录</div>
+              <div class="set-hint">留空 = 解压到压缩包旁边的同名文件夹。</div>
+            </div>
+            <div class="set-control">
+              <div class="input-shell path">D:\Downloads</div>
+              <button type="button" class="btn-browse">浏览…</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <div class="set-copy">
+              <div class="set-label">单次解压上限</div>
+              <div class="set-hint">写入的数据量超过该值就停止，用来防止超大解压（解压炸弹）。</div>
+            </div>
+            <div class="set-control">
+              <div class="input-shell num">65536</div>
+              <span class="unit">MB</span>
+            </div>
+          </div>
+          <div class="set-row">
+            <div class="set-copy">
+              <div class="set-label">解压出的文件保留「来自网络」标记</div>
+              <div class="set-hint">解压出来的程序会继续被 SmartScreen / Office 当作下载文件检查，更安全。</div>
+            </div>
+            <div class="set-control">
+              <span class="switch" aria-label="已开启"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="set-section">系统集成</div>
+        <div class="set-card">
+          <div class="set-row">
+            <div class="set-copy">
+              <div class="set-label">默认用 ZipNest 打开压缩包</div>
+              <div class="set-hint">开启后，选中的格式会成为默认打开方式；关闭会立刻还回去。</div>
+            </div>
+            <div class="set-control">
+              <span class="switch" aria-label="已开启"></span>
+            </div>
+          </div>
+          <div class="set-row">
+            <div class="set-copy">
+              <div class="set-label">由 ZipNest 接管的格式</div>
+              <div class="set-hint">ZIP、7Z、RAR、TAR、GZ、BZ2、XZ、ISO 都可以一键设为默认。</div>
+            </div>
+            <div class="set-control fmt-note">
+              <span class="fmt-pill">ZIP</span>
+              <span class="fmt-pill">7Z</span>
+              <span class="fmt-pill">RAR</span>
+              <span class="fmt-pill">TAR</span>
+              <span class="fmt-pill">GZ</span>
+              <span class="fmt-pill">BZ2</span>
+              <span class="fmt-pill">XZ</span>
+              <span class="fmt-pill">ISO</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- Settings footer -->
+    <div class="pagefoot">
+      <span class="foot-note">保存后会立即应用，无需重启 ZipNest。</span>
+      <div class="foot-actions">
+        <button type="button" class="btn btn-outline">取消</button>
+        <button type="button" class="btn btn-primary">保存</button>
+      </div>
+    </div>
+
+  </div>
+</div>
+</body>
+</html>

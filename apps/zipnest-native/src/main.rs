@@ -14,7 +14,7 @@ use eframe::egui;
 use std::sync::{Arc, Mutex};
 use zipnest_ipc::{CreateRequest, EntryDto, IpcService, SettingsPatch, ShellOptions};
 
-const DESIGN_WIDTH: f32 = 900.0;
+const DESIGN_WIDTH: f32 = 1000.0;
 
 /// Smallest window that still shows the toolbar without its controls colliding.
 ///
@@ -1504,7 +1504,7 @@ fn main() -> Result<(), eframe::Error> {
         .get()
         .clone();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([DESIGN_WIDTH, 620.0])
+        .with_inner_size([DESIGN_WIDTH, 700.0])
         // Below this the toolbar's own controls start fighting for the same
         // pixels and the archive name was drawn straight through them. The
         // list itself would survive a narrower window, the chrome does not:
@@ -3372,57 +3372,75 @@ impl App {
     /// available everywhere — including the root, where this row otherwise
     /// draws nothing.
     fn nav_row(&mut self, ui: &mut egui::Ui) {
-        // Compact: the breadcrumb is a row of chips, not a second toolbar.
-        // Scoped to this child row so the list's own spacing is untouched.
         let mut target: Option<String> = None;
         let mut clear = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            if !self.cwd.is_empty() && !self.searching() {
-                if theme::ghost_button(ui, &self.t("browser.up"))
-                    .on_hover_text(self.t("browser.up_hint"))
-                    .clicked()
-                {
-                    target = parent_dir(&self.cwd);
-                }
-                if theme::ghost_button(ui, &self.t("browser.root")).clicked() {
-                    target = Some(String::new());
-                }
-                ui.separator();
-                if crumb_button(ui, &self.t("browser.root")).clicked() {
-                    target = Some(String::new());
-                }
-                for (label, path) in breadcrumb_segments(&self.cwd) {
-                    ui.label(egui::RichText::new("/").weak());
-                    if crumb_button(ui, &label).clicked() {
-                        target = Some(path);
+        let mut search_changed = false;
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 46.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if !self.cwd.is_empty() && !self.searching() {
+                    if nav_icon_button(ui, "\u{E74A}", &self.t("browser.up_hint")).clicked() {
+                        target = parent_dir(&self.cwd);
+                    }
+                    if nav_icon_button(ui, "\u{E8B7}", &self.t("browser.root")).clicked() {
+                        target = Some(String::new());
+                    }
+                    ui.add_space(6.0);
+                    if crumb_button(ui, &self.t("browser.root_crumb")).clicked() {
+                        target = Some(String::new());
+                    }
+                    for (label, path) in breadcrumb_segments(&self.cwd) {
+                        ui.label(egui::RichText::new("/").weak());
+                        if crumb_button(ui, &label).clicked() {
+                            target = Some(path);
+                        }
                     }
                 }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.searching() && ui.small_button("×").clicked() {
-                    clear = true;
-                }
-                let hint = self.t("browser.search.hint");
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .desired_width(170.0)
-                        .hint_text(hint),
-                );
-                if resp.changed() {
-                    // Record the keystroke; the filter itself runs once typing
-                    // pauses (see `App::run_search`).
-                    self.search_typed_at = Some(std::time::Instant::now());
-                    self.run_search();
-                    // egui sleeps while nothing happens, so without this the
-                    // debounced pass would only run on the next unrelated
-                    // repaint — or never, leaving the stale rows on screen.
-                    self.ctx.request_repaint_after(Self::SEARCH_DEBOUNCE);
-                }
-            });
-        });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.searching() && ui.small_button("×").clicked() {
+                        clear = true;
+                    }
+                    let hint = self.t("browser.search.hint");
+                    let border = ui.visuals().widgets.inactive.bg_stroke.color;
+                    let fill = ui.visuals().faint_bg_color;
+                    egui::Frame::NONE
+                        .fill(fill)
+                        .stroke(egui::Stroke::new(1.0_f32, border))
+                        .corner_radius(egui::CornerRadius::same(16))
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("\u{E721}")
+                                        .size(14.0)
+                                        .color(theme::secondary(ui)),
+                                );
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.search)
+                                        .desired_width(210.0)
+                                        .hint_text(hint)
+                                        .frame(egui::Frame::NONE),
+                                );
+                                if resp.changed() {
+                                    search_changed = true;
+                                }
+                            });
+                        });
+                });
+            },
+        );
         if let Some(dir) = target {
             self.navigate(&dir);
+        }
+        // Record the keystroke; the filter itself runs once typing pauses (see
+        // App::run_search). egui sleeps while nothing happens, so the repaint
+        // request below is what makes the debounced pass actually run.
+        if search_changed {
+            self.search_typed_at = Some(std::time::Instant::now());
+            self.run_search();
+            self.ctx.request_repaint_after(Self::SEARCH_DEBOUNCE);
         }
         if clear {
             self.search.clear();
@@ -3493,23 +3511,26 @@ impl App {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         theme::top_bar(ui, |ui| {
             ui.horizontal(|ui| {
-                if theme::primary_button(ui, &self.t("app.open")).clicked() {
+                let open = format!("\u{E838}  {}", self.t("app.open"));
+                if theme::outline_button(ui, &open).clicked() {
                     self.open_picker = true;
                 }
-                if theme::ghost_button(ui, &self.t("create.new")).clicked() {
+                let new = format!("\u{E710}  {}", self.t("create.new"));
+                if theme::ghost_button(ui, &new).clicked() {
                     self.show_create = true;
                     self.create_sources.clear();
                     // Empty, not the current archive's folder: the field holds
-                    // a whole archive path and `refresh_default_dest` only
-                    // fills it while it is blank. Seeding it with a bare
-                    // directory left "开始创建" enabled (a directory is
-                    // absolute) and the job failing for certain — and the
-                    // field is read-only, so the user could not even repair it
-                    // by typing a file name.
+                    // a whole archive path and refresh_default_dest only fills it
+                    // while it is blank. Seeding it with a bare directory left
+                    // 开始创建 enabled (a directory is absolute) and the job
+                    // failing for certain — and the field is read-only, so the
+                    // user could not even repair it by typing a file name.
                     self.create_dest = String::new();
                 }
+                toolbar_separator(ui);
                 let extract_enabled = self.archive.is_some();
-                if theme::primary_button_enabled(ui, &self.t("extract.start"), extract_enabled)
+                let extract = format!("\u{E896}  {}", self.t("extract.start"));
+                if theme::primary_button_enabled(ui, &extract, extract_enabled)
                     .on_hover_text(if self.selected.is_empty() {
                         self.t("extract.all_hint")
                     } else {
@@ -3519,44 +3540,8 @@ impl App {
                 {
                     self.begin_extract_dialog();
                 }
-                // Editing only exists for ZIP and 7z. The flag comes from the
-                // *container* the engine opened, not the extension: a `.zip`
-                // that is really a 7z is still a 7z.
-                let editable = self.archive.as_ref().is_some_and(|a| {
-                    matches!(a.container.as_str(), "zip" | "7z")
-                });
-                if editable {
-                    if theme::ghost_button(ui, &self.t("edit.add_files")).clicked() {
-                        self.add_files_to_archive();
-                    }
-                    let can_remove = !self.selected.is_empty()
-                        && !self.searching()
-                        && self.archive.is_some();
-                    if theme::ghost_button_enabled(
-                        ui,
-                        &self.t("edit.remove"),
-                        can_remove,
-                    )
-                    .on_hover_text(if self.selected.is_empty() {
-                        self.t("edit.remove.hint")
-                    } else {
-                        String::new()
-                    })
-                    .clicked()
-                    {
-                        // Capture what the question is about *now*: the
-                        // selection can change under a repaint, and a
-                        // confirmation that says "0 items" (or names a
-                        // different set than it deletes) is worse than none.
-                        self.confirm_remove_names =
-                            self.selected.iter().cloned().collect();
-                        self.confirm_remove = true;
-                    }
-                }
-                // Read-only check of the archive's CRC. Beside 开始解压 because
-                // it answers the same question ("are these files really
-                // intact?") without writing anything.
-                if theme::ghost_button_enabled(ui, &self.t("test.start"), extract_enabled)
+                let test = format!("\u{E73E}  {}", self.t("test.start"));
+                if theme::ghost_button_enabled(ui, &test, extract_enabled)
                     .on_hover_text(if self.selected.is_empty() {
                         self.t("test.all_hint")
                     } else {
@@ -3566,128 +3551,106 @@ impl App {
                 {
                     self.start_test();
                 }
-                if self.archive.is_some() {
-                    // Space only: `ui.separator()` in a horizontal row draws a
-                    // vertical hairline sized to the row's cursor, which here
-                    // was a stub a few points tall hanging off the top edge.
-                    ui.add_space(12.0);
-                }
-                // The archive name gets what the right-hand cluster leaves,
-                // measured here rather than after that cluster is drawn: a
-                // `Label::truncate()` only shortens itself against the space it
-                // already knows about, so a name added before the right-hand
-                // group was painted put "nested.zip" straight through 设置 / EN /
-                // 支持我们 in a narrow window. `TOOLBAR_RIGHT_W` is that cluster's
-                // own width (three ghost buttons plus their spacing).
-                // Only a reserve for measuring the title, not a layout
-                // constraint: the cluster itself is placed against the right
-                // edge (see below), so this number being a few points generous
-                // costs nothing but a slightly shorter name.
-                const TOOLBAR_RIGHT_W: f32 = 210.0;
-                // The archive title gets a child `ui` of the width the
-                // right-hand cluster leaves. `Label::truncate()` shortens
-                // itself against the space it is given, so giving it exactly
-                // that space is what keeps a long name off 设置 / EN / 支持我们.
-                // Measuring it against the whole row instead does not: the
-                // label was placed before the cluster and painted through it.
-                let left_w = (ui.available_width() - TOOLBAR_RIGHT_W).max(0.0);
-                if let Some(a) = &self.archive {
-                    let format = a.format.clone();
-                    let path = self.archive_path.clone();
-                    let name = std::path::Path::new(&self.archive_path)
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| self.archive_path.clone());
-                    let name_w = left_w.min(280.0);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(name_w, 22.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            // The archive *name* is what the user needs to
-                            // see; the format alone ("zip") told them nothing.
-                            //
-                            // Regular weight, not bold. Explorer draws file
-                            // names regular too, and bold is ~8% wider: at the
-                            // 720-point minimum width that difference pushed a
-                            // name that used to fit over the edge and got it
-                            // ellipsised — a functional regression traded for a
-                            // cosmetic hint.
-                            //
-                            // The format label gets its width reserved first, so
-                            // a name that fills the box cannot push "zip" out
-                            // past the box's right edge.
-                            let tag_w = ui
-                                .painter()
-                                .layout_no_wrap(
-                                    format.clone(),
-                                    egui::FontId::proportional(theme::TEXT_TINY),
-                                    egui::Color32::PLACEHOLDER,
-                                )
-                                .size()
-                                .x;
-                            let name_budget =
-                                (name_w - tag_w - ui.spacing().item_spacing.x).max(0.0);
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(name_budget, 22.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(name).size(theme::TEXT_BODY),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(path);
-                                },
-                            );
-                            ui.add(egui::Label::new(
-                                egui::RichText::new(format)
-                                    .size(theme::TEXT_TINY)
-                                    .color(theme::secondary(ui)),
-                            ));
-                        },
-                    );
+                // Editing only exists for ZIP and 7z. The flag comes from the
+                // *container* the engine opened, not the extension: a .zip that
+                // is really a 7z is still a 7z.
+                let editable = self.archive.as_ref().is_some_and(|a| {
+                    matches!(a.container.as_str(), "zip" | "7z")
+                });
+                if editable {
+                    toolbar_separator(ui);
+                    let add = format!("\u{E710}  {}", self.t("edit.add_files"));
+                    if theme::ghost_button(ui, &add).clicked() {
+                        self.add_files_to_archive();
+                    }
+                    let can_remove = !self.selected.is_empty()
+                        && !self.searching()
+                        && self.archive.is_some();
+                    let remove = format!("\u{E711}  {}", self.t("edit.remove"));
+                    if theme::ghost_button_enabled(ui, &remove, can_remove)
+                        .on_hover_text(if self.selected.is_empty() {
+                            self.t("edit.remove.hint")
+                        } else {
+                            String::new()
+                        })
+                        .clicked()
+                    {
+                        // Capture what the question is about right now: the
+                        // selection can change under a repaint, and a
+                        // confirmation that says "0 items" is worse than none.
+                        self.confirm_remove_names =
+                            self.selected.iter().cloned().collect();
+                        self.confirm_remove = true;
+                    }
                 }
                 // The right-hand cluster is laid out against the edge itself
-                // instead of being pushed there by a spacer. The spacer used the
-                // cluster's *reserved* width, and the reserve has to be larger
-                // than the buttons really are (translations change their width),
-                // so every millimetre the reserve overshot showed up as a strip
-                // of empty toolbar to the right of 支持我们.
-                let rest = ui.available_width();
+                // instead of being pushed there by a spacer, so a narrow window
+                // can never leave a strip of empty toolbar to its right.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let donate = format!("\u{EB51}  {}", self.t("settings.donate"));
+                    if theme::ghost_button(ui, &donate).clicked() {
+                        self.show_donate = true;
+                    }
+                    let lang_text = if self.lang == "zh-CN" { "EN" } else { "中文" };
+                    if theme::lang_pill(ui, lang_text).clicked() {
+                        self.lang = if self.lang == "zh-CN" {
+                            "en-US"
+                        } else {
+                            "zh-CN"
+                        }
+                        .into();
+                        self.settings.language = self.lang.clone();
+                        let _ = self.svc.settings_set(SettingsPatch {
+                            language: Some(self.lang.clone()),
+                            ..Default::default()
+                        });
+                    }
+                    let settings = format!("\u{E713}  {}", self.t("settings.title"));
+                    if theme::ghost_button(ui, &settings).clicked() {
+                        self.show_settings = true;
+                        // The user may have changed the default in Windows
+                        // Settings since we last looked; refresh instead of
+                        // showing a stale verdict.
+                        self.refresh_assoc_status();
+                    }
+                });
+            });
+        });
+    }
+
+    /// The slim archive summary strip under the toolbar: a white tile with the
+    /// archive glyph, the file name as the page heading, and its format pill.
+    fn archive_summary(&mut self, ui: &mut egui::Ui) {
+        theme::top_bar(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let (tile_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
+                paint_archive_tile(ui.painter(), tile_rect, ui.visuals());
+                let path = self.archive_path.clone();
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.clone());
+                let format = self
+                    .archive
+                    .as_ref()
+                    .map(|a| a.format.to_ascii_uppercase())
+                    .unwrap_or_default();
+                // Reserve the format pill before sizing the name so a long
+                // archive name cannot push it off the right edge.
+                let name_w = (ui.available_width() - 72.0).clamp(60.0, 620.0);
                 ui.allocate_ui_with_layout(
-                    egui::vec2(rest, theme::CONTROL_H),
-                    egui::Layout::right_to_left(egui::Align::Center),
+                    egui::vec2(name_w, 34.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        // Added in reverse, because the layout runs right to
-                        // left: the row still reads 设置 · EN · 支持我们.
-                        if theme::ghost_button(ui, &self.t("settings.donate")).clicked() {
-                            self.show_donate = true;
-                        }
-                        if theme::ghost_button(ui, if self.lang == "zh-CN" { "EN" } else { "中文" })
-                            .clicked()
-                        {
-                            self.lang = if self.lang == "zh-CN" {
-                                "en-US"
-                            } else {
-                                "zh-CN"
-                            }
-                            .into();
-                            self.settings.language = self.lang.clone();
-                            let _ = self.svc.settings_set(SettingsPatch {
-                                language: Some(self.lang.clone()),
-                                ..Default::default()
-                            });
-                        }
-                        if theme::ghost_button(ui, &self.t("settings.title")).clicked() {
-                            self.show_settings = true;
-                            // The user may have changed the default in Windows
-                            // Settings since we last looked; refresh instead of
-                            // showing a stale verdict.
-                            self.refresh_assoc_status();
-                        }
+                        ui.add(
+                            egui::Label::new(theme::emphasis(name).size(22.0)).truncate(),
+                        )
+                        .on_hover_text(path);
                     },
                 );
+                format_pill(ui, &format);
             });
         });
     }
@@ -3696,10 +3659,10 @@ impl App {
     /// two can never drift apart — the old header laid itself out right-to-left
     /// with ad-hoc paddings while rows used another mechanism, and the lock
     /// icon was painted at a fixed offset from the row start.
-    const COL_SIZE: f32 = 92.0;
-    const COL_MTIME: f32 = 150.0;
-    const COL_ENC: f32 = 54.0;
-    const ROW_H: f32 = 26.0;
+    const COL_SIZE: f32 = 96.0;
+    const COL_MTIME: f32 = 168.0;
+    const COL_ENC: f32 = 64.0;
+    const ROW_H: f32 = 52.0;
 
     /// Shell icons resolved per frame (see `entry_icon`).
     const ICONS_PER_FRAME: usize = 4;
@@ -3762,7 +3725,7 @@ impl App {
             let enc_x = mtime_x + Self::COL_MTIME;
             let weak = theme::secondary(ui);
             let text_color = ui.visuals().text_color();
-            let hairline = ui.visuals().widgets.inactive.bg_stroke.color;
+            let hairline = theme::divider(ui);
 
             self.trim_icons();
             self.nav_row(ui);
@@ -3771,7 +3734,7 @@ impl App {
             // Each of the three sortable column titles is a button: clicking it
             // sorts by that column, clicking it again flips the direction, the
             // way Explorer and 7-Zip behave.
-            let (head, _) = ui.allocate_exact_size(egui::vec2(full_w, 20.0), egui::Sense::hover());
+            let (head, _) = ui.allocate_exact_size(egui::vec2(full_w, 40.0), egui::Sense::hover());
             let mut sort_click: Option<SortKey> = None;
             let mut arrow_at: Option<egui::Pos2> = None;
             {
@@ -3832,7 +3795,7 @@ impl App {
                 let p = ui.painter();
                 let f = egui::FontId::proportional(theme::TEXT_SMALL);
                 p.text(
-                    egui::pos2(head.left() + 30.0, head.center().y),
+                    egui::pos2(head.left() + 22.0, head.center().y),
                     egui::Align2::LEFT_CENTER,
                     self.t("browser.columns.name"),
                     f.clone(),
@@ -4011,24 +3974,54 @@ impl App {
                         );
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 
-                        // Selection beats hover beats the zebra stripe.
+                        // Selection beats hover; a resting row is transparent and only
+                        // carries the hairline below it. No zebra stripes: at
+                        // these row heights the alternation reads as noise.
                         let visuals = ui.visuals();
-                        let bg = if selected {
-                            visuals.selection.bg_fill
-                        } else if resp.hovered() {
-                            visuals.widgets.hovered.weak_bg_fill
-                        } else if i % 2 == 1 {
-                            visuals.faint_bg_color
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        };
                         let dark = visuals.dark_mode;
+                        let row_rect = egui::Rect::from_min_size(
+                            rect.min + egui::vec2(4.0, 2.0),
+                            egui::vec2((full_w - 8.0).max(0.0), Self::ROW_H - 4.0),
+                        );
                         let painter = ui.painter().clone();
-                        painter.rect_filled(rect, egui::CornerRadius::same(4), bg);
+                        if selected {
+                            painter.rect_filled(
+                                row_rect,
+                                egui::CornerRadius::same(8),
+                                visuals.selection.bg_fill,
+                            );
+                            painter.rect_stroke(
+                                row_rect,
+                                egui::CornerRadius::same(8),
+                                egui::Stroke::new(1.0_f32, theme::selection_border(ui)),
+                                egui::StrokeKind::Inside,
+                            );
+                            painter.rect_filled(
+                                egui::Rect::from_center_size(
+                                    egui::pos2(row_rect.left() + 1.0, row_rect.center().y),
+                                    egui::vec2(3.0, 22.0),
+                                ),
+                                egui::CornerRadius::same(2),
+                                visuals.hyperlink_color,
+                            );
+                        } else if resp.hovered() {
+                            painter.rect_filled(
+                                row_rect,
+                                egui::CornerRadius::same(8),
+                                visuals.widgets.hovered.weak_bg_fill,
+                            );
+                        } else {
+                            painter.hline(
+                                row_rect.left() + 20.0..=row_rect.right() - 20.0,
+                                row_rect.bottom(),
+                                egui::Stroke::new(1.0_f32, theme::divider(ui)),
+                            );
+                        }
 
                         let icon_rect = egui::Rect::from_min_size(
-                            rect.min + egui::vec2(6.0, 3.0),
-                            egui::vec2(22.0, 20.0),
+                            row_rect.min
+                                + egui::vec2(14.0, ((row_rect.height() - 24.0) * 0.5).max(0.0)),
+                            egui::vec2(24.0, 24.0),
                         );
                         // The real Explorer-style icon when Windows gives us
                         // one; the painted badge is the fallback, never a blank
@@ -4056,9 +4049,14 @@ impl App {
                         // search result the name alone would not say where the
                         // file lives, so the folder follows it in weak text.
                         let name_rect = egui::Rect::from_min_max(
-                            egui::pos2(icon_rect.right() + 8.0, rect.top()),
-                            egui::pos2(size_x - 12.0, rect.bottom()),
+                            egui::pos2(icon_rect.right() + 12.0, row_rect.top()),
+                            egui::pos2(size_x - 12.0, row_rect.bottom()),
                         );
+                        let name_font = if selected {
+                            egui::FontId::new(theme::TEXT_BODY, theme::bold_family())
+                        } else {
+                            egui::FontId::proportional(theme::TEXT_BODY)
+                        };
                         let dir_of = search_hit
                             .then(|| {
                                 std::path::Path::new(&e.path)
@@ -4069,7 +4067,7 @@ impl App {
                             .filter(|d| !d.is_empty());
                         match dir_of {
                             Some(dir) => {
-                                let font = egui::FontId::proportional(theme::TEXT_BODY);
+                                let font = name_font.clone();
                                 let name_w = ui
                                     .painter()
                                     .layout_no_wrap(e.name.clone(), font.clone(), text_color)
@@ -4109,7 +4107,7 @@ impl App {
                                 ui,
                                 name_rect,
                                 &e.name,
-                                egui::FontId::proportional(theme::TEXT_BODY),
+                                name_font,
                                 text_color,
                                 egui::Align2::LEFT_CENTER,
                             ),
@@ -4120,8 +4118,8 @@ impl App {
                             paint_elided(
                                 ui,
                                 egui::Rect::from_min_max(
-                                    egui::pos2(size_x - 10.0, rect.top()),
-                                    egui::pos2(mtime_x - 8.0, rect.bottom()),
+                                    egui::pos2(size_x - 10.0, row_rect.top()),
+                                    egui::pos2(mtime_x - 8.0, row_rect.bottom()),
                                 ),
                                 &pretty_size(e.size),
                                 egui::FontId::proportional(theme::TEXT_BODY),
@@ -4136,8 +4134,8 @@ impl App {
                         paint_elided(
                             ui,
                             egui::Rect::from_min_max(
-                                egui::pos2(mtime_x + 2.0, rect.top()),
-                                egui::pos2(enc_x - 4.0, rect.bottom()),
+                                egui::pos2(mtime_x + 2.0, row_rect.top()),
+                                egui::pos2(enc_x - 4.0, row_rect.bottom()),
                             ),
                             mtime,
                             egui::FontId::proportional(theme::TEXT_BODY),
@@ -4148,7 +4146,7 @@ impl App {
                         if e.encrypted {
                             paint_lock(
                                 &painter,
-                                egui::pos2(enc_x + Self::COL_ENC * 0.5, rect.center().y),
+                                egui::pos2(enc_x + Self::COL_ENC * 0.5, row_rect.center().y),
                             );
                         }
 
@@ -4178,8 +4176,8 @@ impl App {
                         // the keyboard is driving. Drawn over the row fill.
                         if self.keyboard_nav && self.cursor == Some(i) {
                             painter.rect_stroke(
-                                rect.shrink(1.0),
-                                egui::CornerRadius::same(4),
+                                row_rect.shrink(1.0),
+                                egui::CornerRadius::same(8),
                                 egui::Stroke::new(1.0_f32, ui.visuals().hyperlink_color),
                                 egui::StrokeKind::Inside,
                             );
@@ -4403,62 +4401,132 @@ impl App {
     /// nothing told the user so — this is that signpost.
     fn empty_state(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_size();
-        let (rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
+        if avail.x < 80.0 || avail.y < 80.0 {
+            return;
+        }
+        let (outer, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
+        let card = outer.shrink2(egui::vec2(0.0, 2.0));
+        let radius = egui::CornerRadius::same(14);
+        let dark = ui.visuals().dark_mode;
+        let painter = ui.painter().clone();
+        painter.add(
+            egui::epaint::Shadow {
+                offset: [0, 8],
+                blur: 24,
+                spread: 0,
+                color: egui::Color32::from_black_alpha(if dark { 80 } else { 16 }),
+            }
+            .as_shape(card, radius),
+        );
+        painter.rect_filled(card, radius, ui.visuals().window_fill);
+        painter.rect_stroke(
+            card,
+            radius,
+            egui::Stroke::new(1.0_f32, ui.visuals().window_stroke.color),
+            egui::StrokeKind::Inside,
+        );
+
         let border = egui::Rect::from_center_size(
-            rect.center(),
+            card.center(),
             egui::vec2(
-                (rect.width() - 90.0).max(240.0),
-                (rect.height() - 90.0).max(180.0),
+                (card.width() - 80.0).clamp(240.0, 720.0),
+                (card.height() - 80.0).max(260.0),
             ),
         );
         let accent = ui.visuals().hyperlink_color;
         let weak = theme::secondary(ui);
         let text = ui.visuals().text_color();
-        {
-            let painter = ui.painter().clone();
-            // A tinted plate behind the dashed border: the old empty state was
-            // a hairline on the same fill as everything else, and read as "the
-            // list is broken" rather than "drop something here". `shade` keeps
-            // the accent opaque; the fill is the accent at a whisper of its
-            // RGB so it works on both themes without a second palette entry.
-            painter.rect_filled(
-                border,
-                egui::CornerRadius::same(10),
-                theme::tint(accent, ui.visuals().panel_fill, 0.06),
+        painter.rect_filled(
+            border,
+            egui::CornerRadius::same(14),
+            theme::tint(accent, ui.visuals().panel_fill, 0.04),
+        );
+        dashed_rect(
+            &painter,
+            border,
+            theme::tint(accent, ui.visuals().panel_fill, 0.34),
+        );
+
+        let icon_rect =
+            egui::Rect::from_center_size(border.center() - egui::vec2(0.0, 62.0), egui::vec2(64.0, 64.0));
+        painter.rect_filled(
+            icon_rect,
+            egui::CornerRadius::same(18),
+            theme::tint(accent, ui.visuals().window_fill, 0.08),
+        );
+        painter.rect_stroke(
+            icon_rect,
+            egui::CornerRadius::same(18),
+            egui::Stroke::new(1.0_f32, theme::tint(accent, ui.visuals().window_fill, 0.22)),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            icon_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "\u{E896}",
+            egui::FontId::proportional(30.0),
+            accent,
+        );
+        painter.text(
+            border.center() - egui::vec2(0.0, 2.0),
+            egui::Align2::CENTER_CENTER,
+            self.t("browser.drop_title"),
+            egui::FontId::new(22.0, theme::bold_family()),
+            text,
+        );
+        painter.text(
+            border.center() + egui::vec2(0.0, 28.0),
+            egui::Align2::CENTER_CENTER,
+            self.t("browser.drop_hint"),
+            egui::FontId::proportional(13.0),
+            weak,
+        );
+
+        let open_rect = egui::Rect::from_center_size(
+            border.center() + egui::vec2(-82.0, 68.0),
+            egui::vec2(152.0, 36.0),
+        );
+        let open_label = format!("\u{E838}  {}", self.t("app.open"));
+        let open = ui.put(
+            open_rect,
+            egui::Button::new(egui::RichText::new(open_label).color(theme::on_accent(ui)))
+                .fill(accent)
+                .corner_radius(egui::CornerRadius::same(8))
+                .stroke(egui::Stroke::NONE),
+        );
+        if open.clicked() {
+            self.open_picker = true;
+        }
+        let new_rect = egui::Rect::from_center_size(
+            border.center() + egui::vec2(82.0, 68.0),
+            egui::vec2(152.0, 36.0),
+        );
+        let new_label = format!("\u{E710}  {}", self.t("create.new"));
+        let new = ui.put(
+            new_rect,
+            egui::Button::new(egui::RichText::new(new_label).color(text))
+                .corner_radius(egui::CornerRadius::same(8)),
+        );
+        if new.clicked() {
+            self.show_create = true;
+            self.create_sources.clear();
+            self.create_dest = String::new();
+        }
+
+        if border.height() > 340.0 {
+            let line_y = border.bottom() - 54.0;
+            painter.hline(
+                border.center().x - 180.0..=border.center().x + 180.0,
+                line_y,
+                egui::Stroke::new(1.0_f32, theme::divider(ui)),
             );
-            dashed_rect(&painter, border, accent);
             painter.text(
-                border.center() - egui::vec2(0.0, 30.0),
+                egui::pos2(border.center().x, border.bottom() - 28.0),
                 egui::Align2::CENTER_CENTER,
-                self.t("browser.drop_title"),
-                egui::FontId::proportional(theme::TEXT_TITLE),
-                text,
-            );
-            painter.text(
-                border.center() - egui::vec2(0.0, 2.0),
-                egui::Align2::CENTER_CENTER,
-                self.t("browser.drop_hint"),
-                egui::FontId::proportional(theme::TEXT_BODY),
+                self.t("browser.formats"),
+                egui::FontId::proportional(11.5),
                 weak,
             );
-        }
-        let button = egui::Rect::from_center_size(
-            border.center() + egui::vec2(0.0, 46.0),
-            egui::vec2(150.0, 34.0),
-        );
-        let clicked = ui
-            .put(
-                button,
-                egui::Button::new(
-                    egui::RichText::new(self.t("app.open")).color(theme::on_accent(ui)),
-                )
-                .fill(accent)
-                .corner_radius(egui::CornerRadius::same(6))
-                .stroke(egui::Stroke::NONE),
-            )
-            .clicked();
-        if clicked {
-            self.open_picker = true;
         }
     }
 
@@ -5029,52 +5097,88 @@ impl App {
         let Some(prompt) = self.conflict_prompt.take() else {
             return;
         };
-        let mut open = true;
-        let mut answer: Option<&'static str> = None;
         let mut cancel = false;
         let title = self.t("conflict.title");
-        let center = ctx.content_rect().center() - egui::vec2(200.0, 70.0);
-        egui::Window::new(title)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(400.0)
-            .default_pos(center)
-            .open(&mut open)
+        let style = ctx.style_of(ctx.theme());
+        let response = egui::Modal::new(egui::Id::unique("zipnest-conflict-window"))
+            .frame(modal_frame(&style))
             .show(ctx, |ui| {
-                // No count and no saved answer: this dialog *is* the question,
-                // asked once per run, and whichever button is pressed is the
-                // policy the engine gets.
-                ui.add(egui::Label::new(self.t("conflict.body")).wrap());
-                ui.add_space(14.0);
+                ui.set_width(452.0);
+                ui.horizontal(|ui| {
+                    let ink = ui.visuals().hyperlink_color;
+                    let (tile, _) =
+                        ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(
+                        tile,
+                        egui::CornerRadius::same(10),
+                        theme::tint(ink, ui.visuals().window_fill, 0.10),
+                    );
+                    p.rect_stroke(
+                        tile,
+                        egui::CornerRadius::same(10),
+                        egui::Stroke::new(
+                            1.0_f32,
+                            theme::tint(ink, ui.visuals().window_fill, 0.27),
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                    p.text(
+                        tile.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "\u{E946}",
+                        egui::FontId::proportional(17.0),
+                        ink,
+                    );
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(theme::emphasis(title.clone()).size(18.0));
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(self.t("conflict.body"))
+                                    .size(12.5)
+                                    .color(theme::secondary(ui)),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+                ui.add_space(20.0);
                 // Windows' order and Win11's placement: the actions against the
                 // right edge, the affirmative one first, Cancel last and
                 // separated by air rather than a hairline.
-                let clicked = ui
-                    .allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), theme::CONTROL_H),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            if ui.button(self.t("extract.cancel")).clicked() {
-                                cancel = true;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), theme::CONTROL_H),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if theme::outline_button(ui, &self.t("extract.cancel")).clicked() {
+                            cancel = true;
+                        }
+                        let mut set = None;
+                        for (value, key) in CONFLICT_CHOICES {
+                            let response = if value == "rename" {
+                                theme::primary_button(ui, &self.t(key))
+                            } else {
+                                theme::outline_button(ui, &self.t(key))
+                            };
+                            if response.clicked() {
+                                set = Some(value);
                             }
-                            let mut set = None;
-                            for (value, key) in CONFLICT_CHOICES {
-                                if ui.button(self.t(key)).clicked() {
-                                    set = Some(value);
-                                }
-                            }
-                            set
-                        },
-                    )
-                    .inner;
-                answer = clicked;
+                        }
+                        set
+                    },
+                )
+                .inner
             });
+        let answer = response.inner;
+        if response.backdrop_response.clicked() {
+            cancel = true;
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             cancel = true;
         }
-        // Closing the window with its own ✕ means "not now", the same as Cancel:
-        // a click on the title bar must not silently start an extraction.
-        if cancel || !open {
+        if cancel {
             return;
         }
         match answer {
@@ -5108,25 +5212,25 @@ impl App {
         // Same panel ids as the archive page ("toolbar" / "status"): only one of
         // the branches draws per frame, so the page takes those seats over
         // instead of stacking bars underneath them.
+        let panel_fill = ui.visuals().panel_fill;
         let back = egui::Panel::top("toolbar")
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                let back = self.create_header(ui);
-                ui.add_space(4.0);
-                back
-            })
+            .frame(egui::Frame::NONE.fill(panel_fill))
+            .show(ui, |ui| self.create_header(ui))
             .inner;
         let mut finished = false;
-        egui::Panel::bottom("status").show(ui, |ui| {
-            // Same strip as the archive page's status bar; the buttons that
-            // start or abandon the job live here, where they cannot scroll out
-            // of reach behind a tall form.
-            theme::status_bar(ui, |ui| finished = self.create_actions(ui));
-        });
+        egui::Panel::bottom("status")
+            .frame(egui::Frame::NONE.fill(panel_fill))
+            .show(ui, |ui| {
+                // Same strip as the archive page's status bar; the buttons that
+                // start or abandon the job live here, where they cannot scroll out
+                // of reach behind a tall form.
+                theme::status_bar(ui, |ui| finished = self.create_actions(ui));
+            });
         // A scroll area, not a bare panel: the form grows when the password
         // confirmation appears, and a short window must scroll it rather than
         // clip it.
         egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(panel_fill))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -5158,11 +5262,13 @@ impl App {
         let mut back = false;
         theme::top_bar(ui, |ui| {
             ui.horizontal(|ui| {
-                if theme::ghost_button(ui, &self.t("settings.back")).clicked() {
+                let back_label = format!("\u{E72B}  {}", self.t("settings.back"));
+                if theme::ghost_button(ui, &back_label).clicked() {
                     back = true;
                 }
+                ui.add_space(4.0);
                 ui.add(egui::Label::new(
-                    theme::emphasis(self.t("create.title")).size(theme::TEXT_TITLE),
+                    theme::emphasis(self.t("create.title")).size(22.0),
                 ));
             });
         });
@@ -5628,7 +5734,7 @@ impl App {
         // Padding only: the page owns the whole window now, so it needs the
         // gutters the card used to supply, but not its border or rounding.
         egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(24, 8))
+            .inner_margin(egui::Margin::symmetric(28, 10))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -5636,11 +5742,10 @@ impl App {
                         // The column follows the window, and when the window is
                         // wider than a readable measure it is *centred* rather
                         // than pinned left. Pinned left, every point past the cap
-                        // piled up on the right as a dead strip (at 1500 wide
-                        // that was a third of the page); centred, the same gap is
-                        // split evenly and reads as a margin.
+                        // piled up on the right as a dead strip; centred, the same
+                        // gap is split evenly and reads as a margin.
                         let avail = ui.available_width();
-                        let col = avail.min(1064.0);
+                        let col = avail.min(900.0);
                         ui.allocate_ui_with_layout(
                             egui::vec2(avail, f32::INFINITY),
                             egui::Layout::top_down(egui::Align::Center),
@@ -6022,34 +6127,51 @@ impl App {
         let mut back = false;
         theme::top_bar(ui, |ui| {
             ui.horizontal(|ui| {
-                if theme::ghost_button(ui, &self.t("settings.back")).clicked() {
+                let back_label = format!("\u{E72B}  {}", self.t("settings.back"));
+                if theme::ghost_button(ui, &back_label).clicked() {
                     back = true;
                 }
+                ui.add_space(4.0);
                 ui.add(egui::Label::new(
-                    theme::emphasis(self.t("settings.title")).size(theme::TEXT_TITLE),
+                    theme::emphasis(self.t("settings.title")).size(22.0),
                 ));
+                toolbar_separator(ui);
+                ui.label(
+                    egui::RichText::new(self.t("settings.subtitle"))
+                        .size(12.5)
+                        .color(theme::secondary(ui)),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("ZipNest {CURRENT_VERSION}"))
+                            .size(11.5)
+                            .color(theme::secondary(ui)),
+                    );
+                });
             });
         });
         back
     }
 
-    /// The Settings page's footer: Save and Cancel, plus whatever the last save
-    /// had to report. Returns `(save, close)`.
+    /// The Settings page's footer: Cancel and Save on the right, a quiet
+    /// reminder on the left. Returns `(save, close)`.
     fn settings_footer(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
         let mut save = false;
         let mut close = false;
         theme::status_bar(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button(self.t("settings.save")).clicked() {
-                    save = true;
-                }
-                if ui.button(self.t("extract.cancel")).clicked() {
-                    close = true;
-                }
-                // Always right-aligned, even with nothing to say: that is what
-                // makes the strip span the whole panel like the archive page's
-                // status bar, instead of shrinking to a box around the buttons.
+                ui.label(
+                    egui::RichText::new(self.t("settings.footer_hint"))
+                        .size(theme::TEXT_SMALL)
+                        .color(theme::secondary(ui)),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::primary_button(ui, &self.t("settings.save")).clicked() {
+                        save = true;
+                    }
+                    if theme::outline_button(ui, &self.t("extract.cancel")).clicked() {
+                        close = true;
+                    }
                     if let Some(text) = self.notice_text() {
                         ui.add(
                             egui::Label::new(egui::RichText::new(text).color(theme::secondary(ui)))
@@ -6146,25 +6268,25 @@ impl App {
         // The panel ids are the archive page's own ("toolbar" / "status"): only
         // one of the two branches draws per frame, so the page simply takes the
         // seats over instead of stacking extra bars underneath them.
+        let panel_fill = ui.visuals().panel_fill;
         let back = egui::Panel::top("toolbar")
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                let back = self.settings_header(ui);
-                ui.add_space(4.0);
-                back
-            })
+            .frame(egui::Frame::NONE.fill(panel_fill))
+            .show(ui, |ui| self.settings_header(ui))
             .inner;
         let (save, close) = egui::Panel::bottom("status")
+            .frame(egui::Frame::NONE.fill(panel_fill))
             .show(ui, |ui| self.settings_footer(ui))
             .inner;
-        egui::CentralPanel::default().show(ui, |ui| {
-            // No card: Settings fills the window edge to edge, like a page of
-            // the app rather than a panel floating inside it. The rounded,
-            // bordered surface it used to sit on read as "a second window
-            // opened", which is the impression v0.4.14 set out to remove and
-            // only half did.
-            self.settings_body(ui);
-        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(panel_fill))
+            .show(ui, |ui| {
+                // No card: Settings fills the window edge to edge, like a page of
+                // the app rather than a panel floating inside it. The rounded,
+                // bordered surface it used to sit on read as "a second window
+                // opened", which is the impression v0.4.14 set out to remove and
+                // only half did.
+                self.settings_body(ui);
+            });
         // Escape leaves, Enter saves — what a settings surface is expected to do.
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
@@ -6530,75 +6652,146 @@ impl App {
         // 本任务要列出的跳过项先拷一份快照：窗口闭包里同时要用它和 `self` 上的
         // 翻译方法，快照让借用关系简单，也不怕闭包执行期间列表被清空。
         let skipped_links = self.skipped_links.clone();
-        let center = ctx.content_rect().center() - egui::vec2(190.0, 70.0);
-        egui::Window::new(j.title.clone())
-            .id(egui::Id::unique("zipnest-job-window"))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(360.0)
-            .default_pos(center)
-            .show(ctx, |ui| {
-                let bar = if j.finished { 1.0 } else { j.pct() };
-                // The bar fills with the accent, and the percentage is painted
-                // *on* that fill, so the label takes the same ink as every
-                // other accent-filled control. Both halves of this pair used to
-                // be egui's defaults: the fill was `selection.bg_fill` (a pale
-                // blue that sat 1.29:1 off the white track in light mode — a
-                // bar you could not see filling), and the label inherited
-                // `selection.stroke.color`, i.e. the accent itself, which
-                // measured 4.39:1 light / 3.36:1 dark on that fill.
-                //
-                // Below `PROGRESS_LABEL_ON_FILL` the fill has not reached the
-                // label yet, so the label belongs to the *track* and takes the
-                // ordinary text colour there (13.8:1 dark, 17.2:1 light).
-                let ink = if bar >= theme::PROGRESS_LABEL_ON_FILL {
-                    theme::on_accent(ui)
+        let width = 556.0;
+        let title = match (j.kind, j.finished, j.ok) {
+            (JobKind::Extract, true, true) => self.t("extract.success"),
+            (JobKind::Extract, true, false) => self.t("job.extract_failed"),
+            (JobKind::Extract, false, _) => self.t("job.extracting"),
+            _ => j.title.clone(),
+        };
+        let archive_name = std::path::Path::new(&self.archive_path)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.archive_path.clone());
+        let subtitle = if j.finished {
+            if j.ok {
+                let result = j
+                    .result_key
+                    .as_deref()
+                    .map(|k| self.expand_result_key(k))
+                    .unwrap_or_else(|| self.t("job.ok"));
+                let generic = if j.kind == JobKind::Extract {
+                    self.t("extract.success")
                 } else {
-                    ui.visuals().text_color()
+                    self.t("job.ok")
                 };
-                ui.scope(|ui| {
-                    ui.style_mut().visuals.override_text_color = Some(ink);
-                    ui.add_sized(
-                        [360.0, 22.0],
-                        egui::ProgressBar::new(bar)
-                            .fill(ui.visuals().hyperlink_color)
-                            .show_percentage(),
+                if j.kind == JobKind::Extract
+                    && (result == generic || result == self.t("job.ok"))
+                {
+                    let count = j.done_items.max(j.total_items);
+                    self.t("job.all_written")
+                        .replace("{count}", &count.to_string())
+                } else {
+                    result
+                }
+            } else if j.kind == JobKind::Extract {
+                archive_name
+            } else {
+                j.title.clone()
+            }
+        } else if j.kind == JobKind::Extract {
+            if j.total_items > 0 {
+                format!(
+                    "{} · {}",
+                    archive_name,
+                    self.t("browser.count")
+                        .replace("{count}", &j.total_items.to_string())
+                )
+            } else {
+                archive_name
+            }
+        } else {
+            j.title.clone()
+        };
+
+        let style = ctx.style_of(ctx.theme());
+        let dark = style.visuals.dark_mode;
+        let frame = modal_frame(&style);
+
+        egui::Modal::new(egui::Id::unique("zipnest-job-window"))
+            .backdrop_color(egui::Color32::from_black_alpha(if dark { 120 } else { 70 }))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(width - 52.0);
+
+                let (icon_ink, icon_glyph) = if j.finished {
+                    if j.ok {
+                        (ok_color(ui), "\u{E73E}")
+                    } else {
+                        (error_color(ui), "\u{E711}")
+                    }
+                } else {
+                    (
+                        ui.visuals().hyperlink_color,
+                        if j.kind == JobKind::Create {
+                            "\u{E8B7}"
+                        } else {
+                            "\u{E896}"
+                        },
+                    )
+                };
+                let icon_bg = theme::tint(icon_ink, ui.visuals().window_fill, 0.10);
+                let icon_border = theme::tint(icon_ink, ui.visuals().window_fill, 0.27);
+
+                ui.horizontal(|ui| {
+                    let (tile, _) =
+                        ui.allocate_exact_size(egui::vec2(42.0, 42.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(tile, egui::CornerRadius::same(12), icon_bg);
+                    p.rect_stroke(
+                        tile,
+                        egui::CornerRadius::same(12),
+                        egui::Stroke::new(1.0_f32, icon_border),
+                        egui::StrokeKind::Inside,
                     );
+                    p.text(
+                        tile.center(),
+                        egui::Align2::CENTER_CENTER,
+                        icon_glyph,
+                        egui::FontId::proportional(21.0),
+                        icon_ink,
+                    );
+                    ui.add_space(11.0);
+                    ui.vertical(|ui| {
+                        ui.label(theme::emphasis(title.clone()).size(19.0));
+                        if !subtitle.is_empty() {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(subtitle.clone())
+                                        .size(12.5)
+                                        .color(theme::secondary(ui)),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
                 });
+                ui.add_space(20.0);
+
                 if j.finished {
                     if j.ok {
-                        // 有链接没进包时这一行不是「完成」该有的绿色：包是好的，
-                        // 但它不是用户以为的那份完整备份。
-                        let colour = if j.create_skipped > 0 {
-                            warning_color(ui)
-                        } else {
-                            ok_color(ui)
-                        };
-                        ui.colored_label(
-                            colour,
-                            j.result_key
-                                .as_deref()
-                                .map(|k| self.expand_result_key(k))
-                                .unwrap_or_else(|| self.t("job.ok")),
-                        );
-                        // Where the files went. The app picks the folder, so it
-                        // is the one thing the user cannot work out themselves.
-                        // A test writes nothing, so there is nothing to show.
                         if !j.dest.is_empty() && j.kind != JobKind::Test {
-                            ui.add_space(2.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    egui::RichText::new(&j.dest)
-                                        .size(theme::TEXT_SMALL)
-                                        .color(theme::secondary(ui)),
+                            job_path_box(ui, &self.t("job.output"), &j.dest);
+                            ui.add_space(12.0);
+                            let count = j.done_items.max(j.total_items);
+                            let bytes = if j.done_bytes > 0 {
+                                j.done_bytes
+                            } else {
+                                j.total_bytes
+                            };
+                            ui.horizontal(|ui| {
+                                meta_pill(
+                                    ui,
+                                    &self.t("browser.count")
+                                        .replace("{count}", &count.to_string()),
                                 );
+                                if bytes > 0 {
+                                    meta_pill(ui, &pretty_size(bytes));
+                                }
                             });
-                            if ui.button(self.t("job.open_folder")).clicked() {
-                                open_path_in_explorer(&j.dest);
-                            }
+                            ui.add_space(14.0);
                         }
-                        // 指向别处的链接没有跟进：逐条列出来，别让用户以为它们
-                        // 已经进包了。
+
                         if !skipped_links.is_empty() {
                             self.skipped_links_list(ui, &skipped_links);
                         }
@@ -6618,10 +6811,8 @@ impl App {
                                 .wrap(),
                             );
                         }
-                        // Entries moved aside because the folder already held
-                        // their name. Same shape as the cleaned-name list
-                        // below, different header.
                         if !self.conflict_renamed_entries.is_empty() {
+                            ui.add_space(8.0);
                             ui.separator();
                             ui.label(self.t("job.conflict_renamed.header"));
                             egui::ScrollArea::vertical()
@@ -6633,10 +6824,8 @@ impl App {
                                     }
                                 });
                         }
-                        // Entries whose archived name could not be stored as-is.
-                        // They *are* on disk — under the name on the right — so
-                        // this is information, not a warning.
                         if !self.renamed_entries.is_empty() {
+                            ui.add_space(8.0);
                             ui.separator();
                             ui.label(self.t("job.renamed.header"));
                             egui::ScrollArea::vertical()
@@ -6648,72 +6837,189 @@ impl App {
                                     }
                                 });
                         }
+
+                        ui.add_space(22.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), theme::CONTROL_H),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if !j.dest.is_empty() && j.kind != JobKind::Test {
+                                    let open = format!(
+                                        "\u{E8B7}  {}",
+                                        self.t("job.open_folder")
+                                    );
+                                    if theme::primary_button(ui, &open).clicked() {
+                                        open_path_in_explorer(&j.dest);
+                                    }
+                                }
+                                let done_label = finished_button_label(j.kind, j.ok);
+                                if theme::outline_button(ui, &self.t(done_label)).clicked() {
+                                    close = true;
+                                }
+                            },
+                        );
                     } else {
                         let k = j.error_key.clone().unwrap_or_else(|| "error.engine".into());
                         // 测试失败先说一句人话，再给引擎的具体原因（已损坏 /
-                        // 密码错误…）：只印 `error.corrupt` 读起来像解压失败。
+                        // 密码错误…）：只印 error.corrupt 读起来像解压失败。
                         if j.kind == JobKind::Test && k != "error.cancelled" {
                             ui.colored_label(error_color(ui), self.t("job.test.failed"));
                             ui.colored_label(error_color(ui), self.t(&k));
                         } else {
                             ui.colored_label(error_color(ui), self.t(&k));
                         }
-                        // 「全是链接」这一类失败同样要说清是哪几条。
                         if !skipped_links.is_empty() {
                             self.skipped_links_list(ui, &skipped_links);
                         }
-                    }
-                    // A finished test says 完成, not 关闭: the click means "I have read
-                    // the verdict", and for a test it must only dismiss this
-                    // window — never end the app. Every other job keeps 关闭,
-                    // whose auto-close behaviour below is unchanged.
-                    let done_label = finished_button_label(j.kind, j.ok);
-                    if ui.button(self.t(done_label)).clicked() {
-                        close = true;
-                    }
-                } else {
-                    let text = if j.total_bytes > 0 {
-                        format!(
-                            "{} / {}  ·  {}/s",
-                            pretty_size(j.done_bytes),
-                            pretty_size(j.total_bytes),
-                            pretty_size(j.speed_bps)
-                        )
-                    } else {
-                        format!("{} / {}", j.done_items, j.total_items)
-                    };
-                    ui.label(text);
-                    // Which file the engine is on. One line, ellipsised in the
-                    // middle so a deep path keeps both its root and the file
-                    // name; the tooltip has the whole thing.
-                    if !j.current_path.is_empty() {
-                        let prefix = match j.kind {
-                            JobKind::Create => self.t("job.current_create"),
-                            JobKind::Update => self.t("job.current_update"),
-                            _ => self.t("job.current_extract"),
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!("{prefix}{}", j.current_path))
-                                    .size(theme::TEXT_SMALL)
-                                    .color(theme::secondary(ui)),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(&j.current_path);
-                    }
-                    if let Some(eta) = j.eta_text(&self.lang) {
-                        ui.label(
-                            egui::RichText::new(eta)
-                                .size(theme::TEXT_SMALL)
-                                .color(theme::secondary(ui)),
+                        ui.add_space(22.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), theme::CONTROL_H),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if theme::outline_button(ui, &self.t("job.close")).clicked() {
+                                    close = true;
+                                }
+                            },
                         );
                     }
-                    if ui.button(self.t("job.canceled")).clicked() {
-                        cancel = true;
+                } else {
+                    let bar = j.pct();
+                    let accent = ui.visuals().hyperlink_color;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(self.t("job.progress"))
+                                .size(12.5)
+                                .color(theme::secondary(ui)),
+                        );
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.label(
+                                    theme::emphasis(format!("{:.0}%", bar * 100.0))
+                                        .size(24.0)
+                                        .color(accent),
+                                );
+                            },
+                        );
+                    });
+                    let (track, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 9.0),
+                        egui::Sense::hover(),
+                    );
+                    let p = ui.painter();
+                    p.rect_filled(
+                        track,
+                        egui::CornerRadius::same(5),
+                        theme::progress_track(ui),
+                    );
+                    let fill_w = track.width() * bar;
+                    if fill_w > 0.0 {
+                        p.rect_filled(
+                            egui::Rect::from_min_size(
+                                track.min,
+                                egui::vec2(fill_w, track.height()),
+                            ),
+                            egui::CornerRadius::same(5),
+                            accent,
+                        );
                     }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let left = if j.total_bytes > 0 {
+                            format!(
+                                "{} / {}",
+                                pretty_size(j.done_bytes),
+                                pretty_size(j.total_bytes)
+                            )
+                        } else {
+                            format!("{} / {}", j.done_items, j.total_items)
+                        };
+                        ui.label(
+                            egui::RichText::new(left)
+                                .size(12.5)
+                                .color(theme::secondary(ui)),
+                        );
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                let mut right = String::new();
+                                if j.speed_bps > 0 {
+                                    right.push_str(&format!("{}/s", pretty_size(j.speed_bps)));
+                                }
+                                if let Some(eta) = j.eta_text(&self.lang) {
+                                    if !right.is_empty() {
+                                        right.push_str(" · ");
+                                    }
+                                    right.push_str(&eta);
+                                }
+                                if !right.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(right)
+                                            .size(12.5)
+                                            .color(theme::secondary(ui)),
+                                    );
+                                }
+                            },
+                        );
+                    });
+                    ui.add_space(18.0);
+                    let prefix = match j.kind {
+                        JobKind::Create => self.t("job.current_create"),
+                        JobKind::Update => self.t("job.current_update"),
+                        _ => self.t("job.current_extract"),
+                    };
+                    let current = if j.current_path.is_empty() {
+                        j.title.clone()
+                    } else {
+                        j.current_path.clone()
+                    };
+                    egui::Frame::NONE
+                        .fill(ui.visuals().faint_bg_color)
+                        .stroke(egui::Stroke::new(1.0_f32, theme::divider(ui)))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(12, 9))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("\u{E7C3}")
+                                        .size(16.0)
+                                        .color(theme::secondary(ui)),
+                                );
+                                ui.label(
+                                    egui::RichText::new(&prefix)
+                                        .size(12.0)
+                                        .color(theme::secondary(ui)),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(current)
+                                            .size(13.0)
+                                            .color(ui.visuals().text_color()),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&j.current_path);
+                            });
+                        });
+
+                    ui.add_space(18.0);
+                    if !j.dest.is_empty() {
+                        job_path_box(ui, &self.t("extract.dest"), &j.dest);
+                    }
+                    ui.add_space(24.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), theme::CONTROL_H),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if theme::outline_button(ui, &self.t("job.canceled")).clicked() {
+                                cancel = true;
+                            }
+                        },
+                    );
                 }
             });
+
         if cancel {
             if j.job_id != 0 {
                 let _ = self.svc.cancel(j.job_id);
@@ -6745,6 +7051,69 @@ impl App {
             }
         }
     }
+}
+
+/// The shared paper for both modal questions: white card, hairline, soft drop.
+fn modal_frame(style: &egui::Style) -> egui::Frame {
+    let dark = style.visuals.dark_mode;
+    egui::Frame::NONE
+        .fill(style.visuals.window_fill)
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            style.visuals.window_stroke.color,
+        ))
+        .corner_radius(egui::CornerRadius::same(16))
+        .inner_margin(egui::Margin::symmetric(26, 24))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 24],
+            blur: 56,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(if dark { 160 } else { 52 }),
+        })
+}
+
+/// 任务窗里的一个浅色信息块：小标题在上，路径在下，超长时截断并带悬停全文。
+fn job_path_box(ui: &mut egui::Ui, label: &str, path: &str) {
+    egui::Frame::NONE
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(egui::Stroke::new(1.0_f32, theme::divider(ui)))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new(label)
+                        .size(11.5)
+                        .color(theme::secondary(ui)),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(path)
+                            .size(12.5)
+                            .color(ui.visuals().text_color()),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(path);
+            });
+        });
+}
+
+/// 结果页的小胶囊：条目数、总字节数这类短事实。
+fn meta_pill(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::NONE
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(egui::Stroke::new(1.0_f32, theme::divider(ui)))
+        .corner_radius(egui::CornerRadius::same(7))
+        .inner_margin(egui::Margin::symmetric(9, 4))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(text)
+                    .size(12.0)
+                    .color(theme::secondary(ui)),
+            );
+        });
 }
 
 fn pretty_size(b: u64) -> String {
@@ -7334,37 +7703,53 @@ impl eframe::App for App {
                 self.cancel_create();
             }
         } else {
-            egui::Panel::top("toolbar").show(ui, |ui| {
-                ui.add_space(4.0);
-                self.toolbar(ui);
-                ui.add_space(4.0);
-            });
-            egui::Panel::bottom("status").show(ui, |ui| {
-                self.statusbar(ui);
-            });
-            egui::CentralPanel::default().show(ui, |ui| {
-                // Browser only — the preview side panel was removed (it showed
-                // raw hex/text that users found noisy; not worth the space).
-                if self.archive.is_none() {
-                    self.empty_state(ui);
-                } else if self.rows.is_empty() {
-                    theme::card(ui, |ui| {
-                        // The navigation row stays: an empty folder — or a
-                        // search with no hits — is exactly where a user needs
-                        // a way back out.
-                        self.nav_row(ui);
-                        ui.add_space(20.0);
-                        let empty = if self.searching() {
-                            self.t("browser.search.none")
-                        } else {
-                            self.t("browser.empty_dir")
-                        };
-                        ui.vertical_centered(|ui| theme::hint(ui, &empty));
+            let panel_fill = ui.visuals().panel_fill;
+            egui::Panel::top("toolbar")
+                .frame(egui::Frame::NONE.fill(panel_fill))
+                .show(ui, |ui| {
+                    self.toolbar(ui);
+                });
+            if self.archive.is_some() {
+                egui::Panel::top("archive_summary")
+                    .frame(egui::Frame::NONE.fill(panel_fill))
+                    .show(ui, |ui| {
+                        self.archive_summary(ui);
                     });
-                } else {
-                    self.browser(ui);
-                }
-            });
+            }
+            egui::Panel::bottom("status")
+                .frame(egui::Frame::NONE.fill(panel_fill))
+                .show(ui, |ui| {
+                    self.statusbar(ui);
+                });
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::NONE
+                        .fill(panel_fill)
+                        .inner_margin(egui::Margin::symmetric(20, 6)),
+                )
+                .show(ui, |ui| {
+                    // Browser only — the preview side panel was removed (it showed
+                    // raw hex/text that users found noisy; not worth the space).
+                    if self.archive.is_none() {
+                        self.empty_state(ui);
+                    } else if self.rows.is_empty() {
+                        theme::card(ui, |ui| {
+                            // The navigation row stays: an empty folder — or a
+                            // search with no hits — is exactly where a user needs
+                            // a way back out.
+                            self.nav_row(ui);
+                            ui.add_space(20.0);
+                            let empty = if self.searching() {
+                                self.t("browser.search.none")
+                            } else {
+                                self.t("browser.empty_dir")
+                            };
+                            ui.vertical_centered(|ui| theme::hint(ui, &empty));
+                        });
+                    } else {
+                        self.browser(ui);
+                    }
+                });
         }
 
         if self.open_picker {
@@ -7484,6 +7869,74 @@ fn breadcrumb_segments(cwd: &str) -> Vec<(String, String)> {
 fn crumb_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(egui::RichText::new(text).size(theme::TEXT_SMALL)).frame(false))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A 1-pixel separator with air on both sides for the toolbar.
+fn toolbar_separator(ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 20.0), egui::Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius::ZERO,
+        ui.visuals().widgets.inactive.bg_stroke.color,
+    );
+    ui.add_space(4.0);
+}
+
+/// A borderless icon button for the breadcrumb row.
+fn nav_icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(egui::RichText::new(icon).size(16.0))
+            .frame(false)
+            .min_size(egui::vec2(28.0, 28.0)),
+    )
+    .on_hover_text(tooltip)
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A pill-shaped format label ("ZIP", "7Z") next to the archive title.
+fn format_pill(ui: &mut egui::Ui, text: &str) {
+    let accent = ui.visuals().hyperlink_color;
+    let surface = ui.visuals().window_fill;
+    egui::Frame::NONE
+        .fill(theme::tint(accent, surface, 0.10))
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            theme::tint(accent, surface, 0.28),
+        ))
+        .corner_radius(egui::CornerRadius::same(11))
+        .inner_margin(egui::Margin::symmetric(9, 4))
+        .show(ui, |ui| {
+            ui.label(theme::emphasis(text).size(10.5).color(accent));
+        });
+}
+
+/// The archive tile at the left of the summary strip: a white card with the
+/// same box glyph the list uses, drawn in the accent colour.
+fn paint_archive_tile(p: &egui::Painter, rect: egui::Rect, visuals: &egui::Visuals) {
+    let radius = egui::CornerRadius::same(10);
+    p.rect_filled(rect, radius, visuals.window_fill);
+    p.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0_f32, visuals.window_stroke.color),
+        egui::StrokeKind::Inside,
+    );
+    let accent = visuals.hyperlink_color;
+    let icon = egui::Rect::from_center_size(rect.center(), egui::vec2(22.0, 22.0));
+    let stroke = egui::Stroke::new(1.7_f32, accent);
+    p.rect_stroke(
+        icon,
+        egui::CornerRadius::same(5),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let y = icon.top() + 7.5;
+    p.hline(icon.left() + 1.0..=icon.right() - 1.0, y, stroke);
+    p.vline(icon.center().x, y..=icon.bottom() - 1.5, stroke);
+    let tick = egui::Stroke::new(1.3_f32, accent);
+    p.hline(icon.center().x + 2.0..=icon.center().x + 6.0, y + 5.6, tick);
+    p.hline(icon.center().x + 2.0..=icon.center().x + 6.0, y + 10.4, tick);
 }
 
 /// How far one wheel notch should travel: three rows, the Windows default.
@@ -8206,7 +8659,7 @@ mod scroll_tests {
         // Explorer's default is three lines per notch. egui would move the
         // list `Options::line_scroll_speed` points (40 on native), about a row
         // and a half, so the option has to be raised to this value.
-        assert_eq!(scroll_points_per_notch(App::ROW_H), 78.0);
+        assert_eq!(scroll_points_per_notch(App::ROW_H), 156.0);
         assert!(scroll_points_per_notch(App::ROW_H) > 40.0);
         // Degenerate row heights must not produce a nonsense speed.
         assert_eq!(scroll_points_per_notch(0.0), 0.0);
