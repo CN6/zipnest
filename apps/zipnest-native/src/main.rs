@@ -2439,11 +2439,16 @@ impl App {
         let title = format!("{} · {}", self.t("help.title"), label);
         let close_label = self.t("job.close");
         let mut open = true;
-        egui::Window::new(title)
+        egui::Window::new(title.clone())
             .collapsible(false)
             .resizable(false)
+            .title_bar(false)
+            .frame(theme::dialog_frame(ctx))
             .open(&mut open)
             .show(ctx, |ui| {
+                if theme::dialog_header(ui, &title, Some(&self.t("job.close"))) {
+                    self.help_popup = None;
+                }
                 ui.set_max_width(400.0);
                 ui.label(text);
                 ui.separator();
@@ -3014,17 +3019,23 @@ impl App {
             return;
         }
         let mut open = true;
+        let mut dismissed = false;
         let mut files = false;
         let mut folder = false;
         let title = self.t("edit.add_files.choice_title");
         let center = ctx.content_rect().center() - egui::vec2(190.0, 60.0);
-        egui::Window::new(title)
+        egui::Window::new(title.clone())
             .collapsible(false)
             .resizable(false)
+            .title_bar(false)
+            .frame(theme::dialog_frame(ctx))
             .default_width(380.0)
             .default_pos(center)
             .open(&mut open)
             .show(ctx, |ui| {
+                if theme::dialog_header(ui, &title, Some(&self.t("job.close"))) {
+                    dismissed = true;
+                }
                 ui.label(self.t("edit.add_files.choice_body"));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -3042,7 +3053,7 @@ impl App {
         if files || folder {
             self.add_files_choice = None;
             self.pick_and_add(files);
-        } else if !open {
+        } else if dismissed || !open {
             self.add_files_choice = None;
         }
     }
@@ -3118,13 +3129,18 @@ impl App {
         }
         let title = self.t("edit.remove.title");
         let center = ctx.content_rect().center() - egui::vec2(220.0, 110.0);
-        egui::Window::new(title)
+        egui::Window::new(title.clone())
             .collapsible(false)
             .resizable(false)
+            .title_bar(false)
+            .frame(theme::dialog_frame(ctx))
             .default_width(440.0)
             .default_pos(center)
             .open(&mut open)
             .show(ctx, |ui| {
+                if theme::dialog_header(ui, &title, Some(&self.t("job.close"))) {
+                    no = true;
+                }
                 ui.add(egui::Label::new(body).wrap());
                 ui.add_space(14.0);
                 let clicked = ui
@@ -4673,13 +4689,18 @@ impl App {
         let srcs = self.selected.clone();
         let t = self.t("extract.title");
         let center = ctx.content_rect().center() - egui::vec2(215.0, 110.0);
-        egui::Window::new(t)
+        egui::Window::new(t.clone())
             .collapsible(false)
             .resizable(false)
+            .title_bar(false)
+            .frame(theme::dialog_frame(ctx))
             .default_width(430.0)
             .default_pos(center)
             .open(&mut open)
             .show(ctx, |ui| {
+                if theme::dialog_header(ui, &t, Some(&self.t("job.close"))) {
+                    close = true;
+                }
                 // Selection is now a scope, not just a highlight: say so before the
                 // fields, because "Extract" with rows selected means "these rows".
                 ui.add(
@@ -5024,13 +5045,18 @@ impl App {
         let mut cancel = false;
         let title = self.t("password.title");
         let center = ctx.content_rect().center() - egui::vec2(190.0, 60.0);
-        egui::Window::new(title)
+        egui::Window::new(title.clone())
             .collapsible(false)
             .resizable(false)
+            .title_bar(false)
+            .frame(theme::dialog_frame(ctx))
             .default_width(380.0)
             .default_pos(center)
             .open(&mut open)
             .show(ctx, |ui| {
+                if theme::dialog_header(ui, &title, Some(&self.t("job.close"))) {
+                    cancel = true;
+                }
                 ui.add(egui::Label::new(self.t("password.prompt")).wrap());
                 // Which archive is asking. Names are the only thing the user
                 // can match against the window they dragged in.
@@ -5148,9 +5174,8 @@ impl App {
         };
         let mut cancel = false;
         let title = self.t("conflict.title");
-        let style = ctx.style_of(ctx.theme());
         let response = egui::Modal::new(egui::Id::unique("zipnest-conflict-window"))
-            .frame(modal_frame(&style))
+            .frame(theme::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(452.0);
                 ui.horizontal(|ui| {
@@ -6374,10 +6399,17 @@ impl App {
 
     fn donate_dialog(&mut self, ctx: &egui::Context) {
         let mut open = self.show_donate;
+        let mut dismissed = false;
         egui::Window::new(self.t("settings.donate.title"))
             .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .frame(theme::dialog_frame(ctx))
             .open(&mut open)
             .show(ctx, |ui| {
+                if theme::dialog_header(ui, &self.t("settings.donate.title"), Some(&self.t("job.close"))) {
+                    dismissed = true;
+                }
                 ui.label(self.t("settings.donate.body"));
                 ui.horizontal(|ui| {
                     if let Some(tex) = &self.qr_wechat {
@@ -6391,7 +6423,7 @@ impl App {
                     self.show_donate = false;
                 }
             });
-        self.show_donate = open;
+        self.show_donate = open && !dismissed;
     }
 
     fn update_window(&mut self, ctx: &egui::Context) {
@@ -6400,15 +6432,21 @@ impl App {
             UpdateState::Idle => {}
             UpdateState::Checking => {
                 let mut open = true;
+                let mut dismissed = false;
                 egui::Window::new(self.t("update.title"))
                     .collapsible(false)
                     .resizable(false)
+                    .title_bar(false)
+                    .frame(theme::dialog_frame(ctx))
                     .open(&mut open)
                     .show(ctx, |ui| {
+                        if theme::dialog_header(ui, &self.t("update.title"), Some(&self.t("job.close"))) {
+                            dismissed = true;
+                        }
                         ui.add(egui::Spinner::new());
                         ui.label(self.t("update.checking"));
                     });
-                if !open {
+                if !open || dismissed {
                     let mut g = self.update.lock().unwrap();
                     // The worker may still be blocked in the network. Invalidate
                     // its generation so a late response cannot reopen the dialog.
@@ -6427,6 +6465,7 @@ impl App {
                 let update = Arc::clone(&self.update);
                 let repaint = ctx.clone();
                 let mut open = true;
+                let mut dismissed = false;
                 let title = self.t("update.title");
                 let found = self
                     .t("update.found")
@@ -6436,13 +6475,18 @@ impl App {
                 } else {
                     self.t("update.portable_hint")
                 };
-                egui::Window::new(title)
+                egui::Window::new(title.clone())
                     .collapsible(false)
                     .resizable(false)
+                    .title_bar(false)
+                    .frame(theme::dialog_frame(ctx))
                     .default_width(410.0)
                     .default_pos(ctx.content_rect().center() - egui::vec2(205.0, 90.0))
                     .open(&mut open)
                     .show(ctx, |ui| {
+                        if theme::dialog_header(ui, &title, Some(&self.t("job.close"))) {
+                            dismissed = true;
+                        }
                         ui.label(found);
                         ui.label(format!("{}  {}", self.t("update.size"), zipnest_update::pretty_size(size)));
                         if !notes.is_empty() {
@@ -6467,7 +6511,7 @@ impl App {
                             }
                         });
                     });
-                if !open {
+                if !open || dismissed {
                     self.update.lock().unwrap().state = UpdateState::Idle;
                 }
             }
@@ -6478,6 +6522,7 @@ impl App {
             } => {
                 let update = Arc::clone(&self.update);
                 let mut open = true;
+                let mut dismissed = false;
                 let fraction = if total == 0 {
                     0.0
                 } else {
@@ -6486,8 +6531,13 @@ impl App {
                 egui::Window::new(self.t("update.title"))
                     .collapsible(false)
                     .resizable(false)
+                    .title_bar(false)
+                    .frame(theme::dialog_frame(ctx))
                     .open(&mut open)
                     .show(ctx, |ui| {
+                        if theme::dialog_header(ui, &self.t("update.title"), Some(&self.t("job.close"))) {
+                            dismissed = true;
+                        }
                         ui.label(self.t("update.downloading"));
                         ui.add(
                             egui::ProgressBar::new(fraction)
@@ -6505,7 +6555,7 @@ impl App {
                             update.lock().unwrap().cancel.cancel();
                         }
                     });
-                if !open {
+                if !open || dismissed {
                     self.update.lock().unwrap().cancel.cancel();
                     self.update.lock().unwrap().state = UpdateState::Idle;
                 }
@@ -6517,6 +6567,7 @@ impl App {
             } => {
                 let update = Arc::clone(&self.update);
                 let mut open = true;
+                let mut dismissed = false;
                 let mut install = false;
                 let mut redownload = false;
                 // The update is meant to be hands-off: download, verify, then
@@ -6542,8 +6593,13 @@ impl App {
                 egui::Window::new(self.t("update.title"))
                     .collapsible(false)
                     .resizable(false)
+                    .title_bar(false)
+                    .frame(theme::dialog_frame(ctx))
                     .open(&mut open)
                     .show(ctx, |ui| {
+                        if theme::dialog_header(ui, &self.t("update.title"), Some(&self.t("job.close"))) {
+                            dismissed = true;
+                        }
                         ui.label(self.t(if present {
                             "update.ready"
                         } else {
@@ -6593,7 +6649,7 @@ impl App {
                         Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                         Err(key) => self.update.lock().unwrap().state = UpdateState::Failed(key),
                     }
-                } else if !open {
+                } else if !open || dismissed {
                     self.update.lock().unwrap().state = UpdateState::Idle;
                 }
             }
@@ -6601,7 +6657,10 @@ impl App {
                 egui::Window::new(self.t("update.title"))
                     .collapsible(false)
                     .resizable(false)
+                    .title_bar(false)
+                    .frame(theme::dialog_frame(ctx))
                     .show(ctx, |ui| {
+                        theme::dialog_header(ui, &self.t("update.title"), None);
                         ui.add(egui::Spinner::new());
                         ui.label(self.t("update.installing"));
                     });
@@ -6609,37 +6668,49 @@ impl App {
             UpdateState::Notice(text) => {
                 let update = Arc::clone(&self.update);
                 let mut open = true;
+                let mut dismissed = false;
                 egui::Window::new(self.t("update.title"))
                     .collapsible(false)
                     .resizable(false)
+                    .title_bar(false)
+                    .frame(theme::dialog_frame(ctx))
                     .default_width(420.0)
                     .open(&mut open)
                     .show(ctx, |ui| {
+                        if theme::dialog_header(ui, &self.t("update.title"), Some(&self.t("job.close"))) {
+                            dismissed = true;
+                        }
                         ui.label(text);
                         if ui.button(self.t("job.close")).clicked() {
                             update.lock().unwrap().state = UpdateState::Idle;
                         }
                     });
-                if !open {
+                if !open || dismissed {
                     self.update.lock().unwrap().state = UpdateState::Idle;
                 }
             }
             UpdateState::Failed(key) => {
                 let update = Arc::clone(&self.update);
                 let mut open = true;
+                let mut dismissed = false;
                 egui::Window::new(self.t("update.title"))
                     .collapsible(false)
                     .resizable(false)
+                    .title_bar(false)
+                    .frame(theme::dialog_frame(ctx))
                     .default_width(420.0)
                     .open(&mut open)
                     .show(ctx, |ui| {
+                        if theme::dialog_header(ui, &self.t("update.title"), Some(&self.t("job.close"))) {
+                            dismissed = true;
+                        }
                         ui.colored_label(error_color(ui), self.t("update.failed"));
                         ui.label(self.t(&key));
                         if ui.button(self.t("job.close")).clicked() {
                             update.lock().unwrap().state = UpdateState::Idle;
                         }
                     });
-                if !open {
+                if !open || dismissed {
                     self.update.lock().unwrap().state = UpdateState::Idle;
                 }
             }
@@ -6649,12 +6720,18 @@ impl App {
     fn error_window(&mut self, ctx: &egui::Context) {
         if let Some(err) = self.error.clone() {
             let mut open = true;
+            let mut dismissed = false;
             egui::Window::new(self.t("error.title"))
                 .collapsible(false)
                 .resizable(false)
+                .title_bar(false)
+                .frame(theme::dialog_frame(ctx))
                 .open(&mut open)
                 .default_width(430.0)
                 .show(ctx, |ui| {
+                    if theme::dialog_header(ui, &self.t("error.title"), Some(&self.t("job.close"))) {
+                        dismissed = true;
+                    }
                     ui.colored_label(error_color(ui), err);
                     // Which entries were not written, and why. A failure that
                     // only says "something failed" is not good enough when files
@@ -6675,7 +6752,7 @@ impl App {
                         self.error_detail.clear();
                     }
                 });
-            if !open {
+            if !open || dismissed {
                 self.error = None;
                 self.error_detail.clear();
             }
@@ -6783,9 +6860,8 @@ impl App {
             j.title.clone()
         };
 
-        let style = ctx.style_of(ctx.theme());
-        let dark = style.visuals.dark_mode;
-        let frame = modal_frame(&style);
+        let frame = theme::dialog_frame(ctx);
+        let dark = ctx.style_of(ctx.theme()).visuals.dark_mode;
 
         egui::Modal::new(egui::Id::unique("zipnest-job-window"))
             .backdrop_color(egui::Color32::from_black_alpha(if dark { 120 } else { 70 }))
@@ -7130,25 +7206,6 @@ impl App {
             }
         }
     }
-}
-
-/// The shared paper for both modal questions: white card, hairline, soft drop.
-fn modal_frame(style: &egui::Style) -> egui::Frame {
-    let dark = style.visuals.dark_mode;
-    egui::Frame::NONE
-        .fill(style.visuals.window_fill)
-        .stroke(egui::Stroke::new(
-            1.0_f32,
-            style.visuals.window_stroke.color,
-        ))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS_DIALOG))
-        .inner_margin(egui::Margin::symmetric(26, 24))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 24],
-            blur: 56,
-            spread: 0,
-            color: egui::Color32::from_black_alpha(if dark { 160 } else { 52 }),
-        })
 }
 
 /// 任务窗里的一个浅色信息块：小标题在上，路径在下，超长时截断并带悬停全文。

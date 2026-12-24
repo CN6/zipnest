@@ -829,6 +829,70 @@ pub fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
         .show(ui, add_contents);
 }
 
+/// The paper every dialog in the app is drawn on: white card, hairline, soft
+/// drop. The modal questions and the floating windows share it, so a dialog
+/// never carries two different frames depending on which code opened it.
+pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
+    let style = ctx.style_of(ctx.theme());
+    let dark = style.visuals.dark_mode;
+    egui::Frame::NONE
+        .fill(style.visuals.window_fill)
+        .stroke(egui::Stroke::new(1.0_f32, style.visuals.window_stroke.color))
+        .corner_radius(CornerRadius::same(RADIUS_DIALOG))
+        .inner_margin(Margin::symmetric(26, 24))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 24],
+            blur: 56,
+            spread: 0,
+            color: Color32::from_black_alpha(if dark { 160 } else { 52 }),
+        })
+}
+
+/// A dialog's title row: the title on the left, a close button on the right.
+///
+/// Returns `true` when the close button was pressed, so the caller can run the
+/// same dismissal its Cancel button does. Pass `None` for a dialog that owns
+/// nothing dismissable (an install-in-progress spinner) and only the title is
+/// drawn.
+pub fn dialog_header(ui: &mut egui::Ui, title: &str, close_hint: Option<&str>) -> bool {
+    let mut close = false;
+    // Right-to-left lays the close button down first and lets the title take
+    // what is left, so a long help title truncates instead of pushing the
+    // button off the card.
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 28.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            if let Some(hint) = close_hint {
+                // A bare glyph button is otherwise `interact_size.y` tall (32)
+                // and `button_padding` wide, which overflows the 28-point row
+                // and reads as a text button rather than a window control.
+                ui.spacing_mut().interact_size.y = 24.0;
+                ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
+                let resp = ui.add(
+                    egui::Button::new(
+                        egui::RichText::new("\u{E711}").size(14.0).color(secondary(ui)),
+                    )
+                    .frame(false)
+                    .min_size(egui::vec2(24.0, 24.0)),
+                );
+                if resp.on_hover_text(hint).clicked() {
+                    close = true;
+                }
+                ui.add_space(6.0);
+            }
+            // A nested left-to-right row puts the title back against the left
+            // edge; the outer right-to-left layout would otherwise park it next
+            // to the close button.
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(emphasis(title).size(17.0)).truncate());
+            });
+        },
+    );
+    ui.add_space(12.0);
+    close
+}
+
 // ---------------------------------------------------------------------------
 // Forms
 // ---------------------------------------------------------------------------
@@ -939,7 +1003,7 @@ pub fn caption(ui: &mut egui::Ui, label: &str) {
     ui.add_space(LABEL_GAP);
 }
 
-/// A settings group: the WinUI settings-card surface — a hairline, a 6-point
+/// A settings group: the WinUI settings-card surface — a hairline, a soft
 /// corner and a padded interior. A group is what tells the reader that the rows
 /// inside belong together, so the gaps between rows can stay small and the
 /// page never becomes a wall of evenly spaced, unrelated lines.
