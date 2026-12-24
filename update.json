@@ -1,19 +1,19 @@
 {
   "assets": [
     {
-      "name": "ZipNest_0.5.10_x64-setup.exe",
-      "sha256": "f583cc31eff8ea96cbcfaa894e58174d83e71cd03e7318d71d765ca0376bda8d",
-      "size": 5988748
+      "name": "ZipNest_0.6.0_x64-setup.exe",
+      "sha256": "d1e2c619a562254882b313fd1f8cc7eff3b8c48a4ed07b9a35a5bb87cd453a3b",
+      "size": 6008125
     },
     {
-      "name": "ZipNest_0.5.10_x64_portable.zip",
-      "sha256": "1c8360aa13f6a8807aa2ae3583a8faabc8804ee83c220b9bd4b8c874c457c996",
-      "size": 7596478
+      "name": "ZipNest_0.6.0_x64_portable.zip",
+      "sha256": "fa24426912197edb4008bdb0e3676351085afad919caf4be4314499b97ea78e7",
+      "size": 7626981
     }
   ],
-  "date": "2026-12-18",
+  "date": "2026-12-24",
   "min_version": "0.4.0",
-  "notes_en": "解压完成后点「打开文件夹」会打开解压目录了",
-  "notes_zh": "解压完成后点「打开文件夹」会打开解压目录了",
-  "version": "0.5.10"
+  "notes_en": "界面全新改版：更清爽的「澄空」Fluent 风格",
+  "notes_zh": "界面全新改版：更清爽的「澄空」Fluent 风格",
+  "version": "0.6.0"
 }
