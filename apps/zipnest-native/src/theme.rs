@@ -329,7 +329,13 @@ fn visuals(mode: Mode) -> egui::Visuals {
             rgb(224, 231, 240)
         },
     );
-    v.window_corner_radius = CornerRadius::same(12);
+    // Every dialog is one shape: the seven floating windows and the two modal
+    // questions both take RADIUS_DIALOG. Only menus, popups and tooltips are
+    // the slightly tighter surface radius.
+    v.window_corner_radius = CornerRadius::same(RADIUS_DIALOG);
+    // Menus fall back to egui's own 6 when this is left alone, which made
+    // every right-click menu squarer than the cards around it.
+    v.menu_corner_radius = CornerRadius::same(RADIUS_SURFACE);
     v.window_shadow = egui::epaint::Shadow {
         offset: [0, 10],
         blur: 28,
@@ -408,9 +414,15 @@ fn tune(style: &mut egui::Style, mode: Mode) {
     style.interaction.tooltip_delay = 0.0;
     style.spacing.window_margin = Margin::same(14);
     style.spacing.menu_margin = Margin::same(6);
-    style.visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
-    style.visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
-    style.visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    style.visuals.widgets.inactive.corner_radius = CornerRadius::same(RADIUS_CONTROL);
+    style.visuals.widgets.hovered.corner_radius = CornerRadius::same(RADIUS_CONTROL);
+    style.visuals.widgets.active.corner_radius = CornerRadius::same(RADIUS_CONTROL);
+    // `open` (a combo box or submenu button held open) and `noninteractive`
+    // (Frame::group, collapsing headers) are not used by the current widgets,
+    // but leaving them at egui's 6 and 4 meant the first one added would be
+    // the odd shape out.
+    style.visuals.widgets.open.corner_radius = CornerRadius::same(RADIUS_CONTROL);
+    style.visuals.widgets.noninteractive.corner_radius = CornerRadius::same(RADIUS_SURFACE);
     let dark = mode.is_dark();
     let border = if dark {
         rgb(60, 74, 92)
@@ -529,6 +541,49 @@ pub const TEXT_SECTION: f32 = 13.0;
 /// The title row of a page (Settings, Create).
 pub const TEXT_TITLE: f32 = 18.0;
 
+// ---------------------------------------------------------------------------
+// Corner radii
+// ---------------------------------------------------------------------------
+//
+// One scale for the whole app, stated here and nowhere else. It used to be a
+// spray of numbers — buttons 8, chips 7, the language toggle 6, a dialog's
+// danger button 6, the help mark 7 — and five near-identical radii are exactly
+// what makes a toolbar look assembled from different kits. Now a control has
+// one radius whatever its size, a pill is half its own height, and the bigger
+// a surface is the rounder its corner, so a settings group never reads as
+// heavy as the page card and no dialog is sharper than the card under it.
+//
+// Checkboxes are the one shape egui rounds itself: it caps their frame at 30%
+// of the tick width, which lands on 4 points for the 14-point tick. That is
+// the tile rule applied to a small box, so it is left alone rather than
+// forced to 8 and drawn as a circle.
+
+/// Every interactive rectangle: buttons, chips, inputs, list rows, focus rings.
+pub const RADIUS_CONTROL: u8 = 8;
+/// Small inset plates inside a card or dialog (path strips, current-file boxes).
+pub const RADIUS_INSET: u8 = 10;
+/// Page groups and every small floating surface: settings cards, popups, menus,
+/// tooltips.
+pub const RADIUS_SURFACE: u8 = 12;
+/// The browser's stage card — the one surface a page is built on.
+pub const RADIUS_CARD: u8 = 14;
+/// Every dialog: the modal questions and the floating windows.
+pub const RADIUS_DIALOG: u8 = 16;
+
+/// A pill's corner is half its height: the search field and the format and
+/// meta tags. Computed, not typed, so raising a pill's height does not quietly
+/// turn it into a lozenge.
+pub fn pill_radius(height: f32) -> u8 {
+    (height * 0.5).round() as u8
+}
+
+/// An icon tile inside a card or dialog at ~28% of its side (36 → 10,
+/// 42 → 12, 64 → 18), so a big drop-zone badge does not look squarer than the
+/// small tile in the archive strip.
+pub fn tile_radius(side: f32) -> u8 {
+    (side * 0.28).round() as u8
+}
+
 /// Primary/accent button (filled accent, white text) for the toolbar.
 pub fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     primary_button_enabled(ui, text, true)
@@ -565,7 +620,7 @@ pub fn primary_button_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> e
     ui.add(
         egui::Button::new(egui::RichText::new(text).color(ink))
             .fill(fill)
-            .corner_radius(CornerRadius::same(8))
+            .corner_radius(CornerRadius::same(RADIUS_CONTROL))
             .stroke(Stroke::NONE)
             .sense(sense),
     )
@@ -594,7 +649,7 @@ pub fn outline_button_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> e
     };
     ui.add(
         egui::Button::new(egui::RichText::new(text).color(ink))
-            .corner_radius(CornerRadius::same(8))
+            .corner_radius(CornerRadius::same(RADIUS_CONTROL))
             .sense(sense),
     )
 }
@@ -681,14 +736,17 @@ pub fn chip(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
         egui::Button::new(egui::RichText::new(text).size(TEXT_BODY).color(text_color))
             .fill(fill)
             .stroke(stroke)
-            .corner_radius(CornerRadius::same(7))
+            .corner_radius(CornerRadius::same(RADIUS_CONTROL))
             .min_size(egui::vec2(0.0, CONTROL_H)),
     )
 }
 
 /// The small bordered language toggle in the toolbar ("EN" / "中文").
 pub fn lang_pill(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(36.0, 26.0), egui::Sense::click());
+    // Toolbar height, not a compact size: at 26 the toggle sat as a visibly
+    // smaller box between 32-point buttons, and no shared radius can fix a
+    // silhouette that differs.
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(36.0, CONTROL_H), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let (fill, stroke) = if resp.hovered() {
         (
@@ -702,10 +760,12 @@ pub fn lang_pill(ui: &mut egui::Ui, text: &str) -> egui::Response {
         )
     };
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(6), fill);
+    // A toggle is a button, not a tag: the same corner as every other button.
+    let radius = CornerRadius::same(RADIUS_CONTROL);
+    p.rect_filled(rect, radius, fill);
     p.rect_stroke(
         rect,
-        CornerRadius::same(6),
+        radius,
         Stroke::new(1.0_f32, stroke),
         egui::StrokeKind::Inside,
     );
@@ -758,7 +818,7 @@ pub fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::NONE
         .fill(fill)
         .inner_margin(Margin::symmetric(10, 6))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
         .stroke(Stroke::new(1.0_f32, stroke))
         .shadow(egui::epaint::Shadow {
             offset: [0, 8],
@@ -824,8 +884,7 @@ pub fn field<R>(
             mark = Some(
                 ui.add(
                     egui::Button::new(egui::RichText::new("?").size(TEXT_TINY).color(accent))
-                        .corner_radius(CornerRadius::same(7))
-                        .min_size(egui::vec2(15.0, 15.0))
+                        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
                         .fill(fill)
                         .stroke(Stroke::new(1.0_f32, stroke)),
                 )
@@ -861,8 +920,7 @@ pub fn check_field(
             mark = Some(
                 ui.add(
                     egui::Button::new(egui::RichText::new("?").size(TEXT_TINY).color(accent))
-                        .corner_radius(CornerRadius::same(7))
-                        .min_size(egui::vec2(15.0, 15.0))
+                        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
                         .fill(fill)
                         .stroke(Stroke::new(1.0_f32, stroke)),
                 )
@@ -890,7 +948,7 @@ pub fn group(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::NONE
         .fill(ui.visuals().window_fill)
         .inner_margin(Margin::symmetric(18, 16))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(CornerRadius::same(RADIUS_SURFACE))
         .stroke(Stroke::new(1.0_f32, stroke))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -1124,6 +1182,40 @@ mod tests {
         // Text and canvas must contrast with the surface they sit on.
         assert!(light.panel_fill.r() > light.window_stroke.color.r());
         assert!(dark.panel_fill.r() < dark.window_fill.r());
+    }
+
+    /// The scale is one ladder: the step from one size of surface to the next
+    /// is big enough to see, so a settings group (12) never reads as a
+    /// slightly-off card (14).
+    #[test]
+    fn surfaces_round_up_with_their_size() {
+        let scale = [
+            RADIUS_CONTROL,
+            RADIUS_INSET,
+            RADIUS_SURFACE,
+            RADIUS_CARD,
+            RADIUS_DIALOG,
+        ];
+        for pair in scale.windows(2) {
+            assert!(
+                pair[1] >= pair[0] + 2,
+                "{} -> {} is not a visible step",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    /// Pills and tiles are computed from the shape they round, so a taller
+    /// pill is still a capsule and a bigger tile keeps the same corner angle
+    /// instead of turning into a square.
+    #[test]
+    fn pills_and_tiles_scale_with_their_own_size() {
+        assert_eq!(pill_radius(32.0), 16);
+        assert_eq!(pill_radius(9.0), 5);
+        assert_eq!(tile_radius(36.0), 10);
+        assert_eq!(tile_radius(42.0), 12);
+        assert_eq!(tile_radius(64.0), 18);
     }
 
     /// The progress bar's percentage is painted on the bar's accent fill. It

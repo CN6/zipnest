@@ -3141,7 +3141,7 @@ impl App {
                                         .color(theme::on_accent(ui)),
                                 )
                                 .fill(error_color(ui))
-                                .corner_radius(egui::CornerRadius::same(6))
+                                .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
                                 .stroke(egui::Stroke::NONE),
                             )
                             .clicked()
@@ -3414,7 +3414,7 @@ impl App {
                     egui::Frame::NONE
                         .fill(fill)
                         .stroke(egui::Stroke::new(1.0_f32, border))
-                        .corner_radius(egui::CornerRadius::same(16))
+                        .corner_radius(egui::CornerRadius::same(theme::pill_radius(32.0)))
                         .inner_margin(egui::Margin::symmetric(10, 3))
                         .show(ui, |ui| {
                             ui.set_width(184.0);
@@ -4035,12 +4035,12 @@ impl App {
                         if selected {
                             painter.rect_filled(
                                 row_rect,
-                                egui::CornerRadius::same(8),
+                                egui::CornerRadius::same(theme::RADIUS_CONTROL),
                                 visuals.selection.bg_fill,
                             );
                             painter.rect_stroke(
                                 row_rect,
-                                egui::CornerRadius::same(8),
+                                egui::CornerRadius::same(theme::RADIUS_CONTROL),
                                 egui::Stroke::new(1.0_f32, theme::selection_border(ui)),
                                 egui::StrokeKind::Inside,
                             );
@@ -4049,13 +4049,13 @@ impl App {
                                     egui::pos2(row_rect.left() + 1.0, row_rect.center().y),
                                     egui::vec2(3.0, 22.0),
                                 ),
-                                egui::CornerRadius::same(2),
+                                egui::CornerRadius::same(theme::pill_radius(3.0)),
                                 visuals.hyperlink_color,
                             );
                         } else if resp.hovered() {
                             painter.rect_filled(
                                 row_rect,
-                                egui::CornerRadius::same(8),
+                                egui::CornerRadius::same(theme::RADIUS_CONTROL),
                                 visuals.widgets.hovered.weak_bg_fill,
                             );
                         } else {
@@ -4225,7 +4225,7 @@ impl App {
                         if self.keyboard_nav && self.cursor == Some(i) {
                             painter.rect_stroke(
                                 row_rect.shrink(1.0),
-                                egui::CornerRadius::same(8),
+                                egui::CornerRadius::same(theme::RADIUS_CONTROL),
                                 egui::Stroke::new(1.0_f32, ui.visuals().hyperlink_color),
                                 egui::StrokeKind::Inside,
                             );
@@ -4454,7 +4454,7 @@ impl App {
         }
         let (outer, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
         let card = outer.shrink2(egui::vec2(0.0, 2.0));
-        let radius = egui::CornerRadius::same(14);
+        let radius = egui::CornerRadius::same(theme::RADIUS_CARD);
         let dark = ui.visuals().dark_mode;
         let painter = ui.painter().clone();
         painter.add(
@@ -4486,12 +4486,13 @@ impl App {
         let text = ui.visuals().text_color();
         painter.rect_filled(
             border,
-            egui::CornerRadius::same(14),
+            egui::CornerRadius::same(theme::RADIUS_CARD),
             theme::tint(accent, ui.visuals().panel_fill, 0.04),
         );
         dashed_rect(
             &painter,
             border,
+            theme::RADIUS_CARD as f32,
             theme::tint(accent, ui.visuals().panel_fill, 0.34),
         );
 
@@ -4499,12 +4500,12 @@ impl App {
             egui::Rect::from_center_size(border.center() - egui::vec2(0.0, 62.0), egui::vec2(64.0, 64.0));
         painter.rect_filled(
             icon_rect,
-            egui::CornerRadius::same(18),
+            egui::CornerRadius::same(theme::tile_radius(64.0)),
             theme::tint(accent, ui.visuals().window_fill, 0.08),
         );
         painter.rect_stroke(
             icon_rect,
-            egui::CornerRadius::same(18),
+            egui::CornerRadius::same(theme::tile_radius(64.0)),
             egui::Stroke::new(1.0_f32, theme::tint(accent, ui.visuals().window_fill, 0.22)),
             egui::StrokeKind::Inside,
         );
@@ -4539,7 +4540,7 @@ impl App {
             open_rect,
             egui::Button::new(egui::RichText::new(open_label).color(theme::on_accent(ui)))
                 .fill(accent)
-                .corner_radius(egui::CornerRadius::same(8))
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
                 .stroke(egui::Stroke::NONE),
         );
         if open.clicked() {
@@ -4553,7 +4554,7 @@ impl App {
         let new = ui.put(
             new_rect,
             egui::Button::new(egui::RichText::new(new_label).color(text))
-                .corner_radius(egui::CornerRadius::same(8)),
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL)),
         );
         if new.clicked() {
             self.show_create = true;
@@ -5159,12 +5160,12 @@ impl App {
                     let p = ui.painter();
                     p.rect_filled(
                         tile,
-                        egui::CornerRadius::same(10),
+                        egui::CornerRadius::same(theme::tile_radius(34.0)),
                         theme::tint(ink, ui.visuals().window_fill, 0.10),
                     );
                     p.rect_stroke(
                         tile,
-                        egui::CornerRadius::same(10),
+                        egui::CornerRadius::same(theme::tile_radius(34.0)),
                         egui::Stroke::new(
                             1.0_f32,
                             theme::tint(ink, ui.visuals().window_fill, 0.27),
@@ -6815,10 +6816,10 @@ impl App {
                     let (tile, _) =
                         ui.allocate_exact_size(egui::vec2(42.0, 42.0), egui::Sense::hover());
                     let p = ui.painter();
-                    p.rect_filled(tile, egui::CornerRadius::same(12), icon_bg);
+                    p.rect_filled(tile, egui::CornerRadius::same(theme::tile_radius(42.0)), icon_bg);
                     p.rect_stroke(
                         tile,
-                        egui::CornerRadius::same(12),
+                        egui::CornerRadius::same(theme::tile_radius(42.0)),
                         egui::Stroke::new(1.0_f32, icon_border),
                         egui::StrokeKind::Inside,
                     );
@@ -6987,7 +6988,7 @@ impl App {
                     let p = ui.painter();
                     p.rect_filled(
                         track,
-                        egui::CornerRadius::same(5),
+                        egui::CornerRadius::same(theme::pill_radius(track.height())),
                         theme::progress_track(ui),
                     );
                     let fill_w = track.width() * bar;
@@ -6997,7 +6998,7 @@ impl App {
                                 track.min,
                                 egui::vec2(fill_w, track.height()),
                             ),
-                            egui::CornerRadius::same(5),
+                            egui::CornerRadius::same(theme::pill_radius(track.height())),
                             accent,
                         );
                     }
@@ -7054,7 +7055,7 @@ impl App {
                     egui::Frame::NONE
                         .fill(ui.visuals().faint_bg_color)
                         .stroke(egui::Stroke::new(1.0_f32, theme::divider(ui)))
-                        .corner_radius(egui::CornerRadius::same(10))
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS_INSET))
                         .inner_margin(egui::Margin::symmetric(12, 9))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
@@ -7140,7 +7141,7 @@ fn modal_frame(style: &egui::Style) -> egui::Frame {
             1.0_f32,
             style.visuals.window_stroke.color,
         ))
-        .corner_radius(egui::CornerRadius::same(16))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_DIALOG))
         .inner_margin(egui::Margin::symmetric(26, 24))
         .shadow(egui::epaint::Shadow {
             offset: [0, 24],
@@ -7155,7 +7156,7 @@ fn job_path_box(ui: &mut egui::Ui, label: &str, path: &str) {
     egui::Frame::NONE
         .fill(ui.visuals().faint_bg_color)
         .stroke(egui::Stroke::new(1.0_f32, theme::divider(ui)))
-        .corner_radius(egui::CornerRadius::same(10))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_INSET))
         .inner_margin(egui::Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -7183,7 +7184,7 @@ fn meta_pill(ui: &mut egui::Ui, text: &str) {
     egui::Frame::NONE
         .fill(ui.visuals().faint_bg_color)
         .stroke(egui::Stroke::new(1.0_f32, theme::divider(ui)))
-        .corner_radius(egui::CornerRadius::same(7))
+        .corner_radius(egui::CornerRadius::same(theme::pill_radius(26.0)))
         .inner_margin(egui::Margin::symmetric(9, 4))
         .show(ui, |ui| {
             ui.label(
@@ -7989,7 +7990,7 @@ fn format_pill(ui: &mut egui::Ui, text: &str) {
             1.0_f32,
             theme::tint(accent, surface, 0.28),
         ))
-        .corner_radius(egui::CornerRadius::same(11))
+        .corner_radius(egui::CornerRadius::same(theme::pill_radius(24.0)))
         .inner_margin(egui::Margin::symmetric(9, 4))
         .show(ui, |ui| {
             ui.label(theme::emphasis(text).size(10.5).color(accent));
@@ -7999,7 +8000,7 @@ fn format_pill(ui: &mut egui::Ui, text: &str) {
 /// The archive tile at the left of the summary strip: a white card with the
 /// same box glyph the list uses, drawn in the accent colour.
 fn paint_archive_tile(p: &egui::Painter, rect: egui::Rect, visuals: &egui::Visuals) {
-    let radius = egui::CornerRadius::same(10);
+    let radius = egui::CornerRadius::same(theme::tile_radius(rect.width()));
     p.rect_filled(rect, radius, visuals.window_fill);
     p.rect_stroke(
         rect,
@@ -8012,7 +8013,7 @@ fn paint_archive_tile(p: &egui::Painter, rect: egui::Rect, visuals: &egui::Visua
     let stroke = egui::Stroke::new(1.7_f32, accent);
     p.rect_stroke(
         icon,
-        egui::CornerRadius::same(5),
+        egui::CornerRadius::same(theme::tile_radius(icon.width())),
         stroke,
         egui::StrokeKind::Inside,
     );
@@ -8480,26 +8481,34 @@ fn paint_elided(
 
 /// A dashed rectangle: egui has no dashed stroke, so the edges are drawn as
 /// short segments.
-fn dashed_rect(p: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+fn dashed_rect(p: &egui::Painter, rect: egui::Rect, radius: f32, color: egui::Color32) {
     let stroke = egui::Stroke::new(1.5_f32, color);
-    let (dash, gap) = (7.0_f32, 5.0_f32);
-    for (from, to) in [
-        (rect.left_top(), rect.right_top()),
-        (rect.right_top(), rect.right_bottom()),
-        (rect.right_bottom(), rect.left_bottom()),
-        (rect.left_bottom(), rect.left_top()),
+    // The dashes follow the same rounded corner as the surface underneath:
+    // tracing the four straight edges left a square corner sitting outside a
+    // rounded fill, which is the one place the drop zone did not line up.
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let mut points = Vec::with_capacity(4 * 9);
+    for (center, start) in [
+        (
+            egui::pos2(rect.right() - r, rect.top() + r),
+            -std::f32::consts::FRAC_PI_2,
+        ),
+        (egui::pos2(rect.right() - r, rect.bottom() - r), 0.0),
+        (
+            egui::pos2(rect.left() + r, rect.bottom() - r),
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (egui::pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI),
     ] {
-        let len = (to - from).length();
-        if len <= 0.0 {
-            continue;
+        for step in 0..=6 {
+            let angle = start + quarter * (step as f32 / 6.0);
+            points.push(center + egui::vec2(angle.cos(), angle.sin()) * r);
         }
-        let dir = (to - from) / len;
-        let mut t = 0.0;
-        while t < len {
-            let end = (t + dash).min(len);
-            p.line_segment([from + dir * t, from + dir * end], stroke);
-            t = end + gap;
-        }
+    }
+    points.push(points[0]);
+    for shape in egui::Shape::dashed_line(&points, stroke, 7.0, 5.0) {
+        p.add(shape);
     }
 }
 
