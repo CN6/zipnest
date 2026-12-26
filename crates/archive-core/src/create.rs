@@ -118,13 +118,13 @@ fn collect_one(
     base: &Path,
     out: &mut CollectedSources,
 ) -> Result<(), ZipnestError> {
-    let meta = std::fs::symlink_metadata(path)?;
+    let meta = std::fs::symlink_metadata(os_path(path))?;
     let ft = meta.file_type();
     if ft.is_symlink() {
         // 链接不跟进（理由见 `SkippedLink`），但必须记账：一个只装着链接的
         // 目录否则会变成「空包 + 成功」。`is_dir` 用跟随后的元数据判定，
         // 悬空链接读不到目标，按文件计。
-        let is_dir = std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false);
+        let is_dir = std::fs::metadata(os_path(path)).map(|m| m.is_dir()).unwrap_or(false);
         out.skipped_links.push(SkippedLink {
             path: path.to_path_buf(),
             is_dir,
@@ -138,7 +138,7 @@ fn collect_one(
                 node,
             });
         }
-        let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(path)?
+        let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(os_path(path))?
             .collect::<Result<_, _>>()?;
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
@@ -182,7 +182,7 @@ pub(crate) struct TempCleanup(pub(crate) PathBuf);
 
 impl Drop for TempCleanup {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(os_path(&self.0));
     }
 }
 
@@ -229,11 +229,11 @@ pub(crate) fn os_path(p: &Path) -> PathBuf {
     match s.strip_prefix(r"\\") {
         // A UNC path needs the `UNC\` form, not `\\?\` + `\\`.
         Some(rest) => {
-            out.push_str(r"\\?\UNC\\");
+            out.push_str(r"\\?\UNC\");
             out.push_str(rest);
         }
         None => {
-            out.push_str(r"\\?\\");
+            out.push_str(r"\\?\");
             out.push_str(&s);
         }
     }
@@ -337,6 +337,45 @@ fn find_sfx_stub(kind: SfxKind) -> Result<PathBuf, ZipnestError> {
         .ok_or(ZipnestError::Engine(E_FAIL))
 }
 
+/// Move a finished temp file onto `dest`, handling a read-only destination.
+///
+/// Windows refuses to rename over a read-only file. The user has already
+/// confirmed the overwrite (or the edit's own target is read-only), so clear
+/// the flag, rename, and put the flag back exactly as found if the rename
+/// fails — the same contract extraction's `commit_pending` keeps. The file
+/// must also be flushed to disk before the rename: without it a power loss
+/// shortly after "done" can leave the new name pointing at a truncated file
+/// while the old content is already gone.
+#[allow(clippy::permissions_set_readonly_false)]
+pub(crate) fn replace_dest(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(os_path(tmp)) {
+        let _ = f.sync_all();
+    }
+    let was_readonly = std::fs::metadata(os_path(dest))
+        .map(|md| md.permissions().readonly())
+        .unwrap_or(false);
+    if was_readonly {
+        if let Ok(md) = std::fs::metadata(os_path(dest)) {
+            let mut perm = md.permissions();
+            perm.set_readonly(false);
+            let _ = std::fs::set_permissions(os_path(dest), perm);
+        }
+    }
+    match std::fs::rename(os_path(tmp), os_path(dest)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            if was_readonly {
+                if let Ok(md) = std::fs::metadata(os_path(dest)) {
+                    let mut perm = md.permissions();
+                    perm.set_readonly(true);
+                    let _ = std::fs::set_permissions(os_path(dest), perm);
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
 /// Concatenate `stub` then `archive` into `dest`, returning the byte length.
 ///
 /// 7-Zip locates the archive by scanning from the tail, so a plain
@@ -354,7 +393,12 @@ fn concat_files(stub: &Path, archive: &Path, dest: &Path) -> Result<u64, Zipnest
     let guard = TempCleanup(tmp.clone());
     let copied = (|| -> std::io::Result<u64> {
         // 深层目录用 verbatim 前缀，否则超过 MAX_PATH 时这里先失败（os error 123）。
-        let mut out = std::fs::File::create(os_path(&tmp))?;
+        // create_new: the temp name is predictable; never follow a link or
+        // truncate a file that happens to sit under it.
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(os_path(&tmp))?;
         let mut buf = vec![0u8; 64 * 1024];
         for part in [stub, archive] {
             let mut f = std::fs::File::open(os_path(part))?;
@@ -367,12 +411,13 @@ fn concat_files(stub: &Path, archive: &Path, dest: &Path) -> Result<u64, Zipnest
             }
         }
         out.flush()?;
+        out.sync_all()?;
         Ok(std::fs::metadata(os_path(&tmp))?.len())
     })()
     .and_then(|len| {
         // rename 成功即已提交：TempCleanup 随后的 remove_file 找不到临时文件，
         // 会静默失败（它是 drop 里的 best-effort），旧的 `dest` 则被替换。
-        std::fs::rename(os_path(&tmp), os_path(dest)).map(|()| len)
+        replace_dest(&tmp, dest).map(|()| len)
     });
     drop(guard);
     copied.map_err(ZipnestError::Io)
@@ -383,7 +428,7 @@ fn stat_sources(sources: &[CreateSource]) -> Result<(Vec<SourceItem>, u64), Zipn
     let mut items = Vec::with_capacity(sources.len());
     let mut total_bytes = 0u64;
     for s in sources {
-        let meta = std::fs::metadata(&s.path)?;
+        let meta = std::fs::metadata(os_path(&s.path))?;
         let is_dir = meta.is_dir();
         let size = if is_dir { 0 } else { meta.len() };
         if !is_dir {
@@ -1010,7 +1055,7 @@ fn write_archive(
         // dropped here on success too, but rename means its remove_file is a
         // no-op. A rename failure (target locked, disk full) surfaces as Io and
         // leaves the original `dest` untouched.
-        std::fs::rename(os_path(&tmp), os_path(dest)).map_err(ZipnestError::Io)?;
+        replace_dest(&tmp, dest).map_err(ZipnestError::Io)?;
         std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0)
     } else {
         std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0)

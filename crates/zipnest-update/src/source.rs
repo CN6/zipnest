@@ -61,6 +61,16 @@ fn override_base() -> Option<String> {
         .and_then(normalise_base)
 }
 
+/// Whether a local base override is in effect (`ZIPNEST_UPDATE_BASE`).
+///
+/// The override exists for tests and for a maintainer pointing a build at a
+/// local static directory, which may be plain `http://127.0.0.1`. The real
+/// mirror list is all HTTPS and the HTTP agents enforce that; the override is
+/// the one place plain HTTP is accepted.
+pub fn using_override() -> bool {
+    override_base().is_some()
+}
+
 /// Trim a base URL and reject a blank one.
 ///
 /// Split out from [`override_base`] so it can be tested without touching the

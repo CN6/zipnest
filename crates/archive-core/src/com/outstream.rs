@@ -163,8 +163,15 @@ unsafe extern "system" fn set_size(this: *mut c_void, new_size: u64) -> Hresult 
 /// initial reference count of 1 (owned by the caller). The pointer is what
 /// the caller passes to `IOutArchive::UpdateItems`; release it afterwards
 /// with [`release_void`].
+///
+/// `create_new` on purpose: the temp names are predictable (pid + counter), so
+/// a plain `File::create` would follow a symlink or junction another process
+/// planted under that name, or truncate an existing file there. A collision
+/// with a stale temp is skipped by taking the next counter value.
 pub fn new(path: &Path) -> std::io::Result<*mut c_void> {
-    let file = File::create(path)?;
+    // Verbatim prefix for deep destinations: the output file of a create or
+    // update lives next to the destination, which can be past MAX_PATH.
+    let file = create_fresh(crate::create::os_path(path))?;
     let obj = Box::new(FileOutStream {
         obj: ComObject { vt: &OUT_STREAM_VT },
         refs: AtomicU32::new(1),
@@ -172,6 +179,10 @@ pub fn new(path: &Path) -> std::io::Result<*mut c_void> {
         written: AtomicU64::new(0),
     });
     Ok(Box::into_raw(obj) as *mut c_void)
+}
+
+fn create_fresh(path: std::path::PathBuf) -> std::io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(path)
 }
 
 /// Release the caller's reference on a stream from [`new`].
@@ -219,7 +230,10 @@ impl VolumeState {
         if self.files[index].is_none() {
             let path = self.path_for(index);
             // `create_new` refuses to clobber an unrelated existing file.
-            let f = OpenOptions::new().write(true).create_new(true).open(&path)?;
+            let f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(crate::create::os_path(&path))?;
             self.files[index] = Some(f);
         }
         Ok(())

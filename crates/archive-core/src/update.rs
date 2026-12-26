@@ -79,6 +79,11 @@ pub struct UpdateOptions {
     /// The archive's password, when it has one. Reused so the rewritten file
     /// stays encrypted; never logged.
     pub password: Option<String>,
+    /// Keep the original archive's header encryption (`he`) state: true when
+    /// the archive was opened with a password it needed just to read the
+    /// index (7z `he=on`). Without this the rewritten archive silently lost
+    /// its header encryption and exposed every file name.
+    pub encrypt_names: bool,
 }
 
 impl std::fmt::Debug for UpdateOptions {
@@ -124,8 +129,11 @@ pub fn update_archive(
         kept += 1;
     }
 
-    // Expand the adds (directories recurse, links are reported by the caller's
-    // collector) into concrete filesystem entries.
+    // The adds are already-expanded `CreateSource` items: the caller (the IPC
+    // service) walked every directory and reported skipped links. Expanding
+    // them a second time here added every file twice — once under its folder
+    // and once at the archive root — so each source becomes exactly one item
+    // with the node name it was given.
     let mut total_bytes: u64 = archive
         .entries()?
         .iter()
@@ -133,27 +141,19 @@ pub fn update_archive(
         .map(|e| e.size)
         .sum();
     for src in &plan.add {
-        let part = crate::create::collect_sources_detailed(std::slice::from_ref(&src.path), Path::new(""))
-            .or_else(|_| {
-                // A bare path with no parent: collect it relative to itself.
-                let parent = src.path.parent().unwrap_or(Path::new("."));
-                crate::create::collect_sources_detailed(std::slice::from_ref(&src.path), parent)
-            })?;
-        for item in part.sources {
-            let meta = std::fs::metadata(&item.path)?;
-            let is_dir = meta.is_dir();
-            let size = if is_dir { 0 } else { meta.len() };
-            if !is_dir {
-                total_bytes += size;
-            }
-            items.push(UpdateItem::Add {
-                path: item.path,
-                node: item.node,
-                is_dir,
-                size,
-                mtime: meta.modified().ok(),
-            });
+        let meta = std::fs::metadata(os_path(&src.path))?;
+        let is_dir = meta.is_dir();
+        let size = if is_dir { 0 } else { meta.len() };
+        if !is_dir {
+            total_bytes += size;
         }
+        items.push(UpdateItem::Add {
+            path: src.path.clone(),
+            node: src.node.clone(),
+            is_dir,
+            size,
+            mtime: meta.modified().ok(),
+        });
     }
     if items.is_empty() {
         // Every entry dropped and nothing added: an archive with no items at
@@ -194,7 +194,7 @@ pub fn update_archive(
         level: opts.level.unwrap_or(crate::types::CompressionLevel::Normal),
         method: opts.method.unwrap_or(crate::types::CompressionMethod::Auto),
         password: opts.password.clone(),
-        encrypt_names: false,
+        encrypt_names: opts.encrypt_names,
         volume_bytes: None,
         sfx: None,
     };
@@ -253,7 +253,7 @@ pub fn update_archive(
     let bytes_out = std::fs::metadata(os_path(&tmp))
         .map(|m| m.len())
         .unwrap_or(0);
-    std::fs::rename(os_path(&tmp), os_path(dest)).map_err(ZipnestError::Io)?;
+    crate::create::replace_dest(&tmp, dest).map_err(ZipnestError::Io)?;
 
     let added = (items.len() as u32).saturating_sub(kept);
     Ok(ExtractedEditStats {

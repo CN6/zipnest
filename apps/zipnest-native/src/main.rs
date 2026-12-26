@@ -251,6 +251,15 @@ fn take_auto_install(shared: &mut UpdateShared, present: bool, busy: bool) -> bo
 /// signed manifest said. A record that fails any of them is deleted — otherwise
 /// every launch would re-check a file that is not coming back, and the "ready"
 /// flag would keep a stale directory alive in [`clean_stale`].
+///
+/// The record itself is plain JSON in `%LOCALAPPDATA%`, writable by anything
+/// running as this user, so it proves nothing on its own: a crafted record
+/// pointing at any exe would otherwise be shown as "downloaded and verified"
+/// and elevated on one click. The digest is therefore re-checked against the
+/// signed manifest on disk (fetched from the same mirrors the app trusts for
+/// updates — an attacker who can replace that manifest could equally replace
+/// the app). No manifest, no manifest entry for this version, or a digest that
+/// does not match means the record is dropped and the normal check runs.
 fn restore_ready_install(update: &UpdateHandle) -> bool {
     let Some(record) = zipnest_update::install::read_ready() else {
         return false;
@@ -274,6 +283,29 @@ fn restore_ready_install(update: &UpdateHandle) -> bool {
     // An installer for a version that is no longer newer (the user updated by
     // hand in the meantime) is spent; do not offer it again.
     if !zipnest_update::version::is_newer(CURRENT_VERSION, &record.version) {
+        zipnest_update::install::clear_ready();
+        return false;
+    }
+    // The record has to agree with the signed manifest the download verified
+    // against: same version, same installer digest. That manifest copy is
+    // stored beside the record (raw bytes + detached signature) and re-verified
+    // here against the Ed25519 key compiled into this exe, offline — a record
+    // an attacker wrote cannot name their own exe, and startup never waits on
+    // the network. Missing or tampered manifest copy means the record proves
+    // nothing: drop it; the normal check runs and a re-download reuses the
+    // already-verified file without fetching it again.
+    let signed = zipnest_update::install::read_signed_manifest().and_then(|(bytes, sig)| {
+        zipnest_update::verify::verify_manifest(&bytes, &sig).ok()?;
+        let manifest = zipnest_update::manifest::Manifest::parse(&bytes).ok()?;
+        if manifest.version != record.version {
+            return None;
+        }
+        manifest
+            .installer()
+            .filter(|a| a.sha256.eq_ignore_ascii_case(&record.sha256))
+            .map(|_| ())
+    });
+    if signed.is_none() {
         zipnest_update::install::clear_ready();
         return false;
     }
@@ -331,7 +363,17 @@ fn open_path_in_explorer(path: &str) {
 fn parent_dir_native(path: &str) -> String {
     let p = path.replace('\\', "/");
     match p.rfind('/') {
-        Some(i) => p[..i].replace('/', "\\"),
+        // `C:/a.zip` → `C:` is drive-relative ("current directory on C:"), not
+        // an absolute path; keep the root separator so `C:\a.zip` yields `C:\`.
+        Some(0) => p[..1].to_string(),
+        Some(i) => {
+            let dir = p[..i].replace('/', "\\");
+            if dir.len() == 2 && dir.as_bytes()[1] == b':' {
+                format!("{dir}\\")
+            } else {
+                dir
+            }
+        }
         None => String::new(),
     }
 }
@@ -503,7 +545,11 @@ fn cap_cli_runtime() {
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(20));
         eprintln!("ZipNest: command-line mode did not finish within 20s, exiting");
-        std::process::exit(0);
+        // Non-zero: the uninstaller waits on `--unregister-shell` and treats
+        // exit code 0 as "cleanup succeeded". A wedged run must not read as
+        // success, or the files get deleted while the registry still points
+        // at the removed ProgIDs.
+        std::process::exit(1);
     });
 }
 
@@ -568,24 +614,25 @@ fn apply_integration(
             &zipnest_ipc::shell::WindowsRegistry,
         )
         .ok()?;
-    if opts.associate {
+    if opts.associate && result.associate {
+        // Only when the Classes registration actually succeeded: claiming a
+        // UserChoice that points at a ProgID the registry does not hold would
+        // leave double-click with nothing to run.
         claim_default_formats(&opts.extensions);
     }
     Some(result)
 }
 
-/// The extensions a [`ShellOptions`] actually claims: an empty list means
-/// "everything we ship a handler for".
+/// The extensions a [`ShellOptions`] actually claims: the user's ticked set,
+/// normalised against the formats that may be claimed as default.
+///
+/// An **empty** list is empty — "nothing ticked" is a real state the Settings
+/// grid can produce, and it must mean "claim nothing". Treating `[]` as "all"
+/// here is what made unticking every format still take all 33 of them over.
+/// The "everything" default is passed explicitly by [`integration_plan`]'s
+/// fresh-profile branch, never inferred from emptiness.
 fn claimed_extensions(list: &[String]) -> Vec<String> {
-    let normalised = zipnest_ipc::shell::normalise_extensions(list);
-    if normalised.is_empty() {
-        zipnest_ipc::shell::default_claim_extensions()
-            .iter()
-            .map(|ext| (*ext).to_string())
-            .collect()
-    } else {
-        normalised
-    }
+    zipnest_ipc::shell::normalise_extensions(list)
 }
 
 /// Make ZipNest the default handler for every claimed archive format.
@@ -599,28 +646,6 @@ fn claim_default_formats(list: &[String]) -> Vec<String> {
         .into_iter()
         .map(|(ext, reason)| {
             eprintln!("ZipNest: could not take over .{ext}: {reason}");
-            ext
-        })
-        .collect()
-}
-
-/// Hand every claimed archive format back to whatever was the default before
-/// ZipNest took it over.
-///
-/// This is the other half of [`claim_default_formats`]: claiming only rewrote
-/// the `FileExts\<ext>\UserChoice` record, so uninstalling without releasing it
-/// left Windows pointed at a ProgID whose registry tree (and exe) the uninstaller
-/// was about to delete. Double-clicking a .zip afterwards did nothing at all.
-///
-/// Formats the user has since given to another program are left alone — see
-/// [`zipnest_ipc::shell::release_defaults_for`]. Returns the extensions that
-/// could not be released.
-fn release_default_formats(list: &[String]) -> Vec<String> {
-    let exts = claimed_extensions(list);
-    zipnest_ipc::shell::release_defaults_for(exts.iter().map(String::as_str))
-        .into_iter()
-        .map(|(ext, reason)| {
-            eprintln!("ZipNest: could not release .{ext}: {reason}");
             ext
         })
         .collect()
@@ -904,25 +929,33 @@ fn spawn_update_download(update: UpdateHandle, version: String, repaint: egui::C
         // must not be able to hand us a file the check never saw.
         let agent = zipnest_update::manifest_agent();
         let fetched = zipnest_update::fetch_manifest(&agent, UPDATE_UA.as_str());
-        let (manifest, _bytes, _src) = match fetched {
+        let (manifest, manifest_bytes, manifest_sig, _src) = match fetched {
             Ok(v) => v,
             Err(e) => {
-                update.lock().unwrap().state = UpdateState::Failed(e.message_key().to_string());
+                // Only report if the dialog that started this download is still
+                // the one on screen (not closed, not replaced by another job).
+                let mut g = update.lock().unwrap();
+                if matches!(g.state, UpdateState::Downloading { .. }) && Arc::ptr_eq(&g.cancel, &cancel) {
+                    g.state = UpdateState::Failed(e.message_key().to_string());
+                }
+                drop(g);
                 repaint.request_repaint();
                 return;
             }
         };
-        if zipnest_update::version::is_newer(&version, &manifest.version)
-            || manifest.version != version
-        {
-            update.lock().unwrap().state =
-                UpdateState::Failed("update.error.manifest".to_string());
-            repaint.request_repaint();
-            return;
-        }
-        let Some(asset) = manifest.installer().cloned() else {
-            update.lock().unwrap().state =
-                UpdateState::Failed("update.error.manifest".to_string());
+        let mismatch = zipnest_update::version::is_newer(&version, &manifest.version)
+            || manifest.version != version;
+        let asset = if mismatch {
+            None
+        } else {
+            manifest.installer().cloned()
+        };
+        let Some(asset) = asset else {
+            let mut g = update.lock().unwrap();
+            if matches!(g.state, UpdateState::Downloading { .. }) && Arc::ptr_eq(&g.cancel, &cancel) {
+                g.state = UpdateState::Failed("update.error.manifest".to_string());
+            }
+            drop(g);
             repaint.request_repaint();
             return;
         };
@@ -955,7 +988,12 @@ fn spawn_update_download(update: UpdateHandle, version: String, repaint: egui::C
         // A cancel (or a state the user has since moved away from) wins: only
         // write the outcome if this download is still the thing on screen.
         let mut g = update.lock().unwrap();
-        if matches!(g.state, UpdateState::Downloading { .. }) {
+        // Only the still-current download may write its outcome: a worker
+        // whose dialog was closed and replaced by a new check or download must
+        // not overwrite the newer state with its own late result.
+        let still_current = matches!(g.state, UpdateState::Downloading { .. })
+            && Arc::ptr_eq(&g.cancel, &cancel);
+        if still_current {
             g.state = match result {
                 Ok(path) => {
                     // Record it before showing 立即安装, not when the button is
@@ -970,7 +1008,11 @@ fn spawn_update_download(update: UpdateHandle, version: String, repaint: egui::C
                             .unwrap_or_default(),
                         sha256: asset.sha256.clone(),
                     };
-                    if let Err(e) = zipnest_update::install::write_ready(&record) {
+                    if let Err(e) = zipnest_update::install::write_ready_with_manifest(
+                        &record,
+                        &manifest_bytes,
+                        &manifest_sig,
+                    ) {
                         eprintln!("ZipNest: update: could not record the verified installer: {e}");
                     }
                     UpdateState::Ready {
@@ -1104,12 +1146,24 @@ fn run_apply_update(args: &[String]) -> i32 {
     ) else {
         return 1;
     };
-    // Taken from the signed manifest. `None` only for a record written by an
-    // older build, which is a one-release window and still better than trusting
-    // whatever is at that path.
+    // Taken from the signed manifest. Required: the watcher refuses to elevate
+    // an installer it cannot re-hash against a digest it was given.
     let sha256 = get("--sha256");
     let setup = std::path::PathBuf::from(setup);
     let dir = std::path::PathBuf::from(dir);
+
+    // The watcher is an ordinary exe any local process can start, so its
+    // arguments are not trusted. Only a setup exe in the app's own download
+    // cache, for the version requested, targeting the recorded install
+    // directory, with a well-formed hash, may be elevated.
+    let recorded = zipnest_update::install::recorded_install_dir();
+    if let Err(e) =
+        zipnest_update::install::validate_apply_request(&setup, &dir, &version, sha256.as_deref(), recorded.as_deref())
+    {
+        eprintln!("ZipNest: update: refusing --apply-update request: {e}");
+        return 1;
+    }
+    let sha256 = sha256.expect("validated above");
 
     // The app is quitting right now; give it up to a minute. Waiting on the PID
     // (not on the exe path) matters: the installer is about to replace that path.
@@ -1119,9 +1173,9 @@ fn run_apply_update(args: &[String]) -> i32 {
         version: version.clone(),
         exit_code: None,
         launch_error: None,
-        sha256: sha256.clone(),
+        sha256: Some(sha256.clone()),
     };
-    match zipnest_update::install::launch_installer(&setup, &dir, sha256.as_deref()) {
+    match zipnest_update::install::launch_installer(&setup, &dir, &sha256) {
         Ok(zipnest_update::install::LaunchOutcome::Started) => {
             match zipnest_update::install::await_installer(std::time::Duration::from_secs(600)) {
                 Ok(code) => record.exit_code = Some(code),
@@ -1145,11 +1199,17 @@ fn run_apply_update(args: &[String]) -> i32 {
     // not be offered again by the new version. Every other outcome keeps both,
     // so a retry — files busy, UAC declined, installer aborted — is one click
     // instead of a re-download.
-    let applied = record
+    //
+    // Exit code 4 (the app files were replaced, only the Win11 shell package
+    // failed) is the exception to the exception: the notice tells the user to
+    // run the installer once more to finish the context menu, so the setup
+    // must still be there to run.
+    let result = record
         .exit_code
-        .map(zipnest_update::install::InstallResult::from_exit_code)
-        .is_some_and(|r| r.applied());
-    if applied {
+        .map(zipnest_update::install::InstallResult::from_exit_code);
+    let applied = result.is_some_and(|r| r.applied());
+    let shell_only = result == Some(zipnest_update::install::InstallResult::ShellPackageOnly);
+    if applied && !shell_only {
         // These two paths are the app's own download cache. A setup exe the
         // user saved from the releases page by hand is elsewhere and is never
         // touched.
@@ -1268,6 +1328,10 @@ struct JobState {
     /// Where this job writes. Shown next to the result so the user does not
     /// have to guess the folder the app picked for them.
     dest: String,
+    /// The exact file this job wrote, when the caller knows it (one-click
+    /// `添加到 <名>.zip` picks `name (2).zip` on a conflict). Shown in the
+    /// result window instead of the bare folder; empty for extract/update.
+    output_file: String,
 }
 
 impl JobState {
@@ -1328,7 +1392,14 @@ fn main() -> Result<(), eframe::Error> {
     // Launch intent from Explorer/CLI:
     //   zipnest.exe <archive>        → open that archive
     //   zipnest.exe --add <path>...  → open the create wizard pre-filled
-    let args: Vec<String> = std::env::args().collect();
+    //
+    // `args_os` + lossy conversion, not `args()`: a path that is not valid
+    // Unicode (an unpaired surrogate in a file name) made `args()` panic, so
+    // double-clicking such an archive crashed the process before a window
+    // existed.
+    let args: Vec<String> = std::env::args_os()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     // The detached updater copy waits for this process, elevates the NSIS
     // installer, records its exit code, and relaunches the installed exe. It
     // must be handled before single-instance claiming or a watcher would hand
@@ -1348,18 +1419,25 @@ fn main() -> Result<(), eframe::Error> {
         // whether it is ours to give back. Doing it after `assoc_removals` on
         // the same pass would still work (the ops are only applied below) but
         // ordering it first keeps the intent obvious.
-        let unreleased = release_default_formats(&[]);
-        let mut ops = zipnest_ipc::shell::context_menu_removals();
-        ops.extend(zipnest_ipc::shell::assoc_removals());
-        let cleaned =
-            match zipnest_ipc::shell::ShellApplier::run(&zipnest_ipc::shell::WindowsRegistry, &ops)
+        let unreleased = zipnest_ipc::shell::release_defaults();
+        // Every op is applied on its own and failures are collected, not
+        // short-circuited: `win32::apply` stops at the first hard error, and a
+        // hardened machine that denies `*\shell\ZipNest` (a documented case)
+        // would otherwise skip every later op — leaving the ProgID trees and
+        // the extension defaults behind after the uninstaller deletes the exe,
+        // which is exactly the dangling-ProgID bug this mode exists to prevent.
+        // Associations go first; context menus last.
+        let mut ops = zipnest_ipc::shell::assoc_removals();
+        ops.extend(zipnest_ipc::shell::context_menu_removals());
+        let mut cleaned = true;
+        for op in &ops {
+            if let Err(e) =
+                zipnest_ipc::shell::ShellApplier::run(&zipnest_ipc::shell::WindowsRegistry, std::slice::from_ref(op))
             {
-                Ok(()) => true,
-                Err(e) => {
-                    eprintln!("ZipNest: shell cleanup failed: {e}");
-                    false
-                }
-            };
+                eprintln!("ZipNest: shell cleanup step failed: {e}");
+                cleaned = false;
+            }
+        }
         // A leftover `FileExts` record the user does not own is exactly the
         // dangling-ProgID bug this fixes, so surface it as a failure too.
         return if cleaned && unreleased.is_empty() {
@@ -1435,12 +1513,21 @@ fn main() -> Result<(), eframe::Error> {
                 }
                 _ => {}
             }
-            if a.starts_with('-') {
-                continue;
-            }
+            // A file whose name starts with `-` is still a file: only the
+            // known switches above are flags, everything else is checked
+            // against the filesystem like any other argument. (Skipping every
+            // `-`-prefixed argument silently dropped `-notes.zip`.)
             if !std::path::Path::new(a).exists() {
                 continue;
             }
+            // Resolve relative paths against *this* process's working
+            // directory now. A request handed to the running window is acted on
+            // there, and its working directory is somebody else's (the install
+            // dir, System32) — a relative path would resolve against that.
+            let resolved = std::fs::canonicalize(a)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| a.clone());
+            let a = &resolved;
             match mode {
                 Mode::Add => launch_add.push(a.clone()),
                 Mode::ExtractHere => launch_extract_here.push(a.clone()),
@@ -1497,12 +1584,21 @@ fn main() -> Result<(), eframe::Error> {
             is_primary = true;
         }
     }
+    // The window this process is about to open runs its own request itself.
+    // This is the busy-primary case (the request was deliberately not
+    // enqueued: the running window is busy) and `--new-instance`, and it is
+    // the only place the one-click verbs (`--extract-here`, …) can be honoured
+    // for a non-primary window — a new window never reads the single-instance
+    // queue, so without this the request vanished and an empty window opened.
+    let launch_request = request;
     // Read the settings once before the window exists: the saved geometry has
     // to be applied while the viewport is created, otherwise the window would
-    // visibly jump on the first frame.
-    let saved = zipnest_ipc::SettingsStore::new(zipnest_ipc::settings::default_path())
-        .get()
-        .clone();
+    // visibly jump on the first frame. `peek` is read-only on purpose: a
+    // corrupt file must survive until the `SettingsStore` inside `App::init`
+    // loads it, quarantines it and reports that it did — reading it through
+    // `SettingsStore::new` here moved the file aside first, so the real store
+    // saw "no file" and the corrupt-settings notice never showed.
+    let saved = zipnest_ipc::settings::peek(&zipnest_ipc::settings::default_path());
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([DESIGN_WIDTH, 700.0])
         // Below this the toolbar's own controls start fighting for the same
@@ -1568,9 +1664,7 @@ fn main() -> Result<(), eframe::Error> {
         Box::new(move |cc| {
             Ok(Box::new(App::new(
                 cc,
-                launch_open,
-                launch_add,
-                launch_extract,
+                launch_request,
                 is_primary,
             )))
         }),
@@ -1588,8 +1682,13 @@ fn main() -> Result<(), eframe::Error> {
 enum PasswordThen {
     /// Re-open the archive the prompt is for.
     Open,
+    /// The archive was opened by a one-click verb ("解压到当前文件夹"): once
+    /// the password unlocks it, run that extract instead of merely showing it.
+    QuickExtract { path: String, how: QuickExtract },
     /// Re-run an extract that was refused for lack of a password.
     Extract(ExtractRequest),
+    /// Re-run an in-place edit that was refused for lack of a password.
+    Update(UpdateRequest),
     /// Re-run a CRC test that was refused for lack of a password.
     Test(TestRequest),
 }
@@ -1621,6 +1720,15 @@ struct ExtractRequest {
     /// extract: no dialog asked for a destination, so the result must not be
     /// reported as "extracted to <somewhere the user never chose>".
     silent: bool,
+}
+
+/// One in-place edit (add files / remove entries), kept whole so a password
+/// refusal can replay it with the password the user typed.
+#[derive(Clone)]
+struct UpdateRequest {
+    id: u64,
+    add: Vec<String>,
+    remove: Vec<String>,
 }
 
 /// A password prompt that is on screen right now.
@@ -1770,11 +1878,9 @@ struct App {
     ctx: egui::Context,
     svc: Arc<IpcService>,
     settings: zipnest_ipc::Settings,
-    launch_open: Option<String>,
-    launch_add: Vec<String>,
-    /// Our own command line carried `--extract` ("解压到…"), so the archive it
-    /// names opens with the extract dialog up. Only the first request uses it.
-    launch_extract: bool,
+    /// Our own command line carried a request (open, extract, add, or one of
+    /// the one-click verbs). Applied once on the first frames; consumed there.
+    launch_request: Option<single_instance::LaunchRequest>,
     /// Archive a later launch asked for while a job was running; opened once
     /// the job lets go of the archive. The flag is the `--extract` intent, so a
     /// "解压到…" click that had to wait for a job still ends in the dialog.
@@ -1820,10 +1926,17 @@ struct App {
     /// refused after the job started can be answered without losing what the
     /// user picked.
     last_extract: Option<ExtractRequest>,
+    /// The in-place edit (add files / remove entries) the running or last
+    /// job belongs to, so a password refusal can be answered and the edit
+    /// replayed with the password the user typed.
+    last_update: Option<UpdateRequest>,
     /// Set when a double-clicked entry is being unpacked so it can be handed to
     /// its own program: the entry path inside the archive. Consumed by the job
     /// result, which launches the file instead of drawing a progress window.
     open_after_extract: Option<String>,
+    /// Scratch folder the last double-clicked entry was unpacked into. Removed
+    /// when the next entry opens so per-session folders do not pile up.
+    open_entry_dir: Option<String>,
     /// What the archive-wide filter box holds. Non-empty means `rows` is a
     /// search result, not the contents of `cwd`.
     search: String,
@@ -1877,6 +1990,10 @@ struct App {
     /// The "files or folder?" chooser behind 添加文件… is on screen.
     add_files_choice: Option<bool>,
     error: Option<String>,
+    /// The i18n key behind `error` (when the failure came from one), so the
+    /// diagnostics report can name the key without the translated text or any
+    /// path it may carry.
+    error_key: Option<String>,
     notice: Option<String>,
     /// When the current notice should disappear on its own. Only success
     /// notices get one: an error lives in a dialog the user dismisses, while a
@@ -1949,6 +2066,11 @@ struct App {
     create_custom_volume: String,
     create_sfx: bool,
     show_settings: bool,
+    /// The settings as they were when the Settings page opened. The page edits
+    /// `self.settings` directly (every chip and checkbox binds to it), so this
+    /// is what Cancel restores: without it a cancelled edit stayed in memory and
+    /// was persisted by the next save.
+    settings_snapshot: Option<zipnest_ipc::settings::Settings>,
     /// Per-extension state for the Settings status line (is Windows' recorded
     /// handler ours?), re-read whenever the page opens, after a save, and
     /// after a takeover.
@@ -1983,16 +2105,12 @@ struct App {
 impl App {
     fn new(
         cc: &eframe::CreationContext<'_>,
-        launch_open: Option<String>,
-        launch_add: Vec<String>,
-        launch_extract: bool,
+        launch_request: Option<single_instance::LaunchRequest>,
         is_primary: bool,
     ) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         let mut app = Self::init(cc);
-        app.launch_open = launch_open;
-        app.launch_add = launch_add;
-        app.launch_extract = launch_extract;
+        app.launch_request = launch_request;
         app.is_primary = is_primary;
         app
     }
@@ -2172,19 +2290,22 @@ impl App {
         // A settings file that could not be parsed has already been moved
         // aside by the store; say so once, with the path the old file went to.
         // Without this the app simply started with every preference reset and
-        // no explanation of why.
-        let settings_backup = svc
-            .corrupt_settings()
-            .and_then(|c| c.backup)
+        // no explanation of why. The file may also have been reset while the
+        // backup could not be kept (no backup path): that is still a reset the
+        // user has to hear about, so the notice keys on `corrupt_settings()`
+        // itself, and the path is only substituted when there is one.
+        let corrupt = svc.corrupt_settings();
+        let settings_backup = corrupt
+            .as_ref()
+            .and_then(|c| c.backup.clone())
             .map(|p| p.display().to_string());
+        let settings_corrupt = corrupt.is_some();
         // first frame. maximized_saved starts at the stored value so the first
         Self {
             ctx,
             svc,
             settings,
-            launch_open: None,
-            launch_add: Vec::new(),
-            launch_extract: false,
+            launch_request: None,
             pending_open: None,
             is_primary: false,
             published_busy: None,
@@ -2198,6 +2319,7 @@ impl App {
             archive: None,
             archive_path: String::new(),
             open_after_extract: None,
+            open_entry_dir: None,
             search: String::new(),
             search_typed_at: None,
             pending_view: None,
@@ -2207,6 +2329,7 @@ impl App {
             password_prompt: None,
             conflict_prompt: None,
             last_extract: None,
+            last_update: None,
             selected: Default::default(),
             sort_key: SortKey::Name,
             sort_asc: true,
@@ -2222,11 +2345,11 @@ impl App {
             motw_unmarked: 0,
             add_files_choice: None,
             error: None,
+            error_key: None,
             notice_until: None,
             flash_taskbar: false,
-            notice: settings_backup
-                .as_ref()
-                .map(|_| "settings.corrupt".to_string())
+            notice: settings_corrupt
+                .then(|| "settings.corrupt".to_string())
                 .or_else(|| first_run.then(|| "first_run.default_set".to_string())),
             settings_backup,
             copied_at: None,
@@ -2258,6 +2381,7 @@ impl App {
             create_custom_volume: String::new(),
             create_sfx: false,
             show_settings: false,
+            settings_snapshot: None,
             assoc_rows,
             show_donate: false,
             help_popup: None,
@@ -2292,7 +2416,13 @@ impl App {
             profile_dir: std::env::var("USERPROFILE").ok(),
             engine_ok: zipnest_ipc::engine_available(),
             settings: self.settings.clone(),
-            last_error: self.error.clone().or_else(|| self.notice.clone()),
+            // The key, never the translated text: the text can carry a path or
+            // an entry name (error windows embed them), which this report
+            // promises never to contain.
+            last_error: self
+                .error_key
+                .clone()
+                .or_else(|| self.notice.clone().filter(|n| n.starts_with("error."))),
         })
     }
 
@@ -2407,8 +2537,18 @@ impl App {
             text = text.replace("{count}", &n.to_string());
         }
         if key == "settings.corrupt" {
-            let path = self.settings_backup.clone().unwrap_or_default();
-            text = text.replace("{path}", &path);
+            match self.settings_backup.clone() {
+                Some(path) => text = text.replace("{path}", &path),
+                // No backup path (the old file could not be moved aside): say
+                // the file is unreadable and defaults are in use, without
+                // pointing at a path that does not exist.
+                None if self.lang == "zh-CN" => {
+                    text = "设置文件读不出来，已按默认设置启动；原设置文件无法保留。".to_string();
+                }
+                None => {
+                    text = "Your settings file could not be read, so ZipNest started with defaults. The old file could not be preserved.".to_string();
+                }
+            }
         }
         text
     }
@@ -2488,8 +2628,16 @@ impl App {
                     // job from one would pop the window back up — and with
                     // `JobState::default()` it would look like an Extract,
                     // which is how a cancelled test could still quit the app.
-                    // A report is only ever an update of a job that exists.
+                    // A report is only ever an update of a job that exists —
+                    // and of the job it was emitted for: a tick from the job
+                    // the user just cancelled must not drive the progress bar
+                    // of the new job they started a moment later.
                     let Some(j) = self.job.as_mut() else { continue };
+                    if let Some(event_id) = payload["job_id"].as_u64() {
+                        if j.job_id != event_id {
+                            continue;
+                        }
+                    }
                     j.done_items = payload["done_items"].as_u64().unwrap_or(0);
                     j.total_items = payload["total_items"].as_u64().unwrap_or(0);
                     j.done_bytes = payload["done_bytes"].as_u64().unwrap_or(0);
@@ -2623,6 +2771,19 @@ impl App {
                 "job_finished" => {
                     let ok = payload["ok"].as_bool().unwrap_or(false);
                     let err_key = payload["error_key"].as_str().map(|s| s.to_string());
+                    // A job the user cancelled is still winding down for a
+                    // moment, and its `job_finished` can land after a new job
+                    // was already started. Marking that new job as finished-
+                    // cancelled would freeze its progress bar and lose its
+                    // cancel button while the work carries on in the
+                    // background. Only the event for the job on screen may
+                    // change it; a stale one (current job has a different id)
+                    // is dropped.
+                    if let (Some(event_id), Some(j)) = (payload["job_id"].as_u64(), self.job.as_ref()) {
+                        if j.job_id != event_id {
+                            continue;
+                        }
+                    }
                     let skipped = self.extract_skipped;
                     // A window the user dismissed is gone for good: a late
                     // cancel result must not pop it back up as a fresh
@@ -2744,6 +2905,10 @@ impl App {
                         // they had just dismissed came back with it.
                         self.notice = Some("error.cancelled".into());
                         self.job = None;
+                        // A cancelled extract is over: its request must not
+                        // linger for a later job's password retry to replay.
+                        self.last_extract = None;
+                        self.last_update = None;
                     } else {
                         let key = err_key
                             .filter(|k| k.starts_with("error."))
@@ -2753,8 +2918,21 @@ impl App {
                         // the request is still around to replay it. This is the
                         // ZIP-with-AES case, where the names are readable but
                         // the contents are not.
-                        match (is_password_key(&key), self.last_extract.clone()) {
-                            (true, Some(req)) => {
+                        let update_req = self.last_update.clone();
+                        let extract_req = self.last_extract.clone();
+                        match (is_password_key(&key), update_req, extract_req) {
+                            (true, Some(req), _) => {
+                                self.password_prompt = Some(PasswordPrompt {
+                                    path: self.archive_path.clone(),
+                                    text: String::new(),
+                                    retry: true,
+                                    focus: true,
+                                    then: PasswordThen::Update(req),
+                                });
+                                self.job = None;
+                                self.notice = None;
+                            }
+                            (true, None, Some(req)) => {
                                 self.password_prompt = Some(PasswordPrompt {
                                     path: self.archive_path.clone(),
                                     text: String::new(),
@@ -2770,6 +2948,7 @@ impl App {
                             _ => {
                                 self.notice = Some(key.clone());
                                 // Pop a dialog so a failure is never missed.
+                                self.error_key = Some(key.to_string());
                                 self.error = Some(self.t(&key));
                             }
                         }
@@ -2801,6 +2980,11 @@ impl App {
                             Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
                     }
                     self.extract_skipped = 0;
+                    // The request has been answered (success, cancel or
+                    // failure) — a stale one must not survive into the next
+                    // job's silent check or password retry.
+                    self.last_extract = None;
+                    self.last_update = None;
                     if archive_released {
                         self.clear_archive_view();
                     }
@@ -2839,6 +3023,7 @@ impl App {
                 self.create_sources = paths;
                 self.create_dest = String::new();
                 self.show_create = true;
+                self.clear_create_secrets();
                 self.refresh_default_dest();
             }
             single_instance::LaunchRequest::ExtractHere(paths) => {
@@ -2868,6 +3053,16 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        // A prompt or a job owns the single open archive; queue behind it
+        // instead of closing the archive the prompt is asking about.
+        if self.job_running()
+            || self.conflict_prompt.is_some()
+            || self.password_prompt.is_some()
+        {
+            self.quick_extract_queue
+                .extend(paths.into_iter().map(|p| (p, how)));
+            return;
+        }
         let first = paths.remove(0);
         self.quick_extract_queue
             .extend(paths.into_iter().map(|p| (p, how)));
@@ -2875,13 +3070,35 @@ impl App {
     }
 
     fn quick_extract_one(&mut self, path: &str, how: QuickExtract) {
-        if self.job_running() {
+        if self.job_running()
+            || self.conflict_prompt.is_some()
+            || self.password_prompt.is_some()
+        {
             // One job at a time is the app's own rule; wait for it and then
             // run this request like any other queued one.
             self.quick_extract_queue.push((path.to_string(), how));
             return;
         }
         self.open_archive(path);
+        if self.archive.is_none() {
+            // Name-encrypted archive: `open_archive` put up the password
+            // prompt. Tell it to run the extract once the password unlocks the
+            // archive, or the verb would end as a plain "open".
+            if let Some(prompt) = self.password_prompt.as_mut() {
+                if prompt.path == path {
+                    prompt.then = PasswordThen::QuickExtract {
+                        path: path.to_string(),
+                        how,
+                    };
+                }
+            }
+            return;
+        }
+        self.quick_extract_open_archive(path, how);
+    }
+
+    /// Run the one-click extract on the archive that is already open.
+    fn quick_extract_open_archive(&mut self, path: &str, how: QuickExtract) {
         let Some(id) = self.archive.as_ref().map(|a| a.id) else {
             return;
         };
@@ -2905,7 +3122,7 @@ impl App {
             }
         };
         if dest.trim().is_empty() || !std::path::Path::new(&dest).is_absolute() {
-            self.error = Some(self.t("error.io"));
+            self.error_key = Some("error.io".to_string()); self.error = Some(self.t("error.io"));
             return;
         }
         self.request_extract(ExtractRequest {
@@ -2929,24 +3146,33 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        if self.job_running() {
+        if self.job_running()
+            || self.conflict_prompt.is_some()
+            || self.password_prompt.is_some()
+        {
             self.quick_add_queue.extend(paths);
             return;
         }
         let first = paths[0].clone();
         self.quick_add_queue.extend(paths.into_iter().skip(1));
         let Some(dest) = free_zip_beside(&first) else {
-            self.error = Some(self.t("error.io"));
+            self.error_key = Some("error.io".to_string()); self.error = Some(self.t("error.io"));
             return;
         };
+        if !std::path::Path::new(&dest).is_absolute() {
+            self.error_key = Some("error.io".to_string()); self.error = Some(self.t("error.io"));
+            return;
+        }
+        let folder = std::path::Path::new(&dest)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
         self.begin_job(JobState {
             job_id: 0,
             kind: JobKind::Create,
             title: self.t("create.title"),
-            dest: std::path::Path::new(&dest)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            dest: folder,
+            output_file: dest.clone(),
             ..Default::default()
         });
         self.skipped_links.clear();
@@ -2967,7 +3193,7 @@ impl App {
             }
             Err(e) => {
                 self.job = None;
-                self.error = Some(self.t(&e.key));
+                self.error_key = Some(e.key.to_string()); self.error = Some(self.t(&e.key));
             }
         }
     }
@@ -3058,16 +3284,34 @@ impl App {
         }
     }
 
-    /// Start the in-place edit job.
+    /// Start the in-place edit job. An AES-encrypted ZIP opens without a
+    /// password (only its contents are encrypted), so the edit asks for one
+    /// up front when the archive has encrypted entries and none is known.
     fn begin_update(&mut self, id: u64, add: Vec<String>, remove: Vec<String>) {
+        let req = UpdateRequest { id, add, remove };
+        let needs_password = self.selection_needs_password() && self.archive_password.is_none();
+        if needs_password {
+            self.password_prompt = Some(PasswordPrompt {
+                path: self.archive_path.clone(),
+                text: String::new(),
+                retry: false,
+                focus: true,
+                then: PasswordThen::Update(req),
+            });
+            return;
+        }
+        self.start_update(req, self.archive_password.clone());
+    }
+
+    fn start_update(&mut self, req: UpdateRequest, password: Option<String>) {
+        self.last_update = Some(req.clone());
         self.begin_job(JobState {
             job_id: 0,
             kind: JobKind::Update,
             title: self.t("edit.title"),
             ..Default::default()
         });
-        self.skipped_links.clear();
-        match self.svc.update_archive(id, add, remove) {
+        match self.svc.update_archive(req.id, req.add, req.remove, password) {
             Ok(jid) => {
                 if let Some(job) = self.job.as_mut() {
                     job.job_id = jid;
@@ -3075,6 +3319,8 @@ impl App {
             }
             Err(e) => {
                 self.job = None;
+                self.last_update = None;
+                self.error_key = Some(e.key.to_string());
                 self.error = Some(self.t(&e.key));
             }
         }
@@ -3182,7 +3428,10 @@ impl App {
 
     /// After a quick-extract / quick-add job ends: run the next queued path.
     fn drain_quick_queues(&mut self) {
-        if self.job_running() {
+        if self.job_running()
+            || self.conflict_prompt.is_some()
+            || self.password_prompt.is_some()
+        {
             return;
         }
         if let Some((path, how)) = self.quick_extract_queue.first().cloned() {
@@ -3224,6 +3473,8 @@ impl App {
         self.archive_password = None;
         self.password_prompt = None;
         self.last_extract = None;
+        self.last_update = None;
+        self.row_menu_click = None;
         self.cwd.clear();
         self.search.clear();
         self.search_typed_at = None;
@@ -3256,6 +3507,8 @@ impl App {
             self.svc.close_archive(old.id);
         }
         self.dir_cache.clear();
+        // A row context menu belongs to the archive being replaced.
+        self.row_menu_click = None;
         // The previous archive's password dies with it; a successful open below
         // sets the one this archive was unlocked with.
         self.archive_password = None;
@@ -3294,7 +3547,7 @@ impl App {
                     });
                     self.error = None;
                 } else {
-                    self.error = Some(self.t(&e.key));
+                    self.error_key = Some(e.key.to_string()); self.error = Some(self.t(&e.key));
                 }
             }
         }
@@ -3316,6 +3569,10 @@ impl App {
         let Some(id) = self.archive.as_ref().map(|a| a.id) else {
             return;
         };
+        // A context menu opened on a row of the folder we are leaving must not
+        // hover over the new listing: its actions carry the old entry's path
+        // and would act on whatever the new folder happens to have there.
+        self.row_menu_click = None;
         // A heavy job still owns the archive engine. Listing goes through the
         // open-time entry cache now and can no longer block, but while a job
         // runs the view stays where it is: moving it would leave the user
@@ -3584,6 +3841,7 @@ impl App {
                     // failing for certain — and the field is read-only, so the
                     // user could not even repair it by typing a file name.
                     self.create_dest = String::new();
+                    self.clear_create_secrets();
                 }
                 toolbar_separator(ui);
                 let extract_enabled = self.archive.is_some();
@@ -3665,6 +3923,7 @@ impl App {
                     }
                     let settings = format!("\u{E713}  {}", self.t("settings.title"));
                     if theme::ghost_button(ui, &settings).clicked() {
+                        self.settings_snapshot = Some(self.settings.clone());
                         self.show_settings = true;
                         // The user may have changed the default in Windows
                         // Settings since we last looked; refresh instead of
@@ -3932,12 +4191,13 @@ impl App {
             // never competes for the arrow keys; a text field or dialog owning
             // the keyboard turns the whole thing off instead.
             let mut scroll_to_cursor = false;
-            // The rows are moved out of `self` below for the loop's duration,
-            // so keyboard navigation reads the list through a local copy of the
-            // length and the paths it needs; the selection it produces is
-            // assigned straight into `self`.
-            let nav_rows: Vec<String> = self.rows.iter().map(|e| e.path.clone()).collect();
-            let nav_is_dir: Vec<bool> = self.rows.iter().map(|e| e.is_dir).collect();
+            // Keyboard navigation is handled before `self.rows` is moved into
+            // the scroll area (below), so it borrows the rows directly: no
+            // per-frame copy of every path. The old code cloned the whole
+            // listing into `nav_rows`/`nav_is_dir` on every frame — on a
+            // 10 000-entry folder that was the ~1 MB of allocation the
+            // `std::mem::take` below exists to avoid — even when no key was
+            // pressed.
             if !ui.ctx().egui_wants_keyboard_input()
                 && !self.show_extract
                 && !self.show_create
@@ -3973,9 +4233,9 @@ impl App {
                 }
                 let page = page_rows(ui.available_height(), Self::ROW_H);
                 if let Some(key) = nav {
-                    if let Some(target) = nav_target(self.cursor, key, nav_rows.len(), page) {
+                    if let Some(target) = nav_target(self.cursor, key, self.rows.len(), page) {
                         let (cursor, anchor, sel) = apply_nav_selection(
-                            &nav_rows,
+                            &self.rows,
                             self.cursor,
                             self.anchor,
                             target,
@@ -3988,9 +4248,9 @@ impl App {
                         scroll_to_cursor = true;
                     }
                 } else if self.keyboard_nav && (enter || space) {
-                    if let Some(cur) = self.cursor.filter(|c| *c < nav_rows.len()) {
-                        let path = nav_rows[cur].clone();
-                        let is_dir = nav_is_dir[cur];
+                    if let Some(cur) = self.cursor.filter(|c| *c < self.rows.len()) {
+                        let path = self.rows[cur].path.clone();
+                        let is_dir = self.rows[cur].is_dir;
                         if space {
                             if !self.selected.remove(&path) {
                                 self.selected.insert(path.clone());
@@ -4036,6 +4296,15 @@ impl App {
                             egui::vec2(full_w, Self::ROW_H),
                             egui::Sense::click(),
                         );
+                        // Bring the keyboard cursor's row into view from inside
+                        // the scroll area: `scroll_to_rect` writes a target the
+                        // enclosing ScrollArea consumes at its end, so calling
+                        // it after `show_rows` returned (the old code) did
+                        // nothing — the target was reset before any scroll area
+                        // could read it, and the cursor walked off screen.
+                        if scroll_to_cursor && self.cursor == Some(i) {
+                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                        }
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 
                         // Selection beats hover; a resting row is transparent and only
@@ -4290,20 +4559,8 @@ impl App {
             // Put the list back before acting on a click: `navigate` replaces
             // `self.rows` itself, and selecting needs the field intact.
             self.rows = rows;
-            // The keyboard moved the cursor: bring its row into view. The
-            // scroll area's own `ui` is gone by now, so the request is queued on
-            // the context and applied on the next frame — invisible in practice,
-            // since a key press always repaints.
-            if scroll_to_cursor {
-                if let Some(cur) = self.cursor.filter(|c| *c < self.rows.len()) {
-                    let top = ui.cursor().top();
-                    let row_rect = egui::Rect::from_min_size(
-                        egui::pos2(ui.max_rect().left(), top + cur as f32 * Self::ROW_H),
-                        egui::vec2(ui.max_rect().width(), Self::ROW_H),
-                    );
-                    ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
-                }
-            }
+            // (The keyboard cursor's scroll request is issued inside the
+            // ScrollArea above, on the row's own rect — see there.)
             self.show_row_menu(ui.ctx());
             if let Some(d) = dbl.or(click_dir) {
                 self.navigate(&d);
@@ -4410,20 +4667,31 @@ impl App {
         if self.job_running() {
             return;
         }
-        // One folder per archive, so opening a second file from the same
-        // archive reuses the folder instead of scattering a new one per click.
+        // A per-session folder (pid + a counter + the clock) under the temp
+        // dir: predictable `%TEMP%\ZipNest-open\<stem>` names let another
+        // process pre-create the folder as a junction pointing elsewhere, and
+        // let two archives with the same stem share scratch files.
         let stem = std::path::Path::new(&self.archive_path)
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let dir = std::env::temp_dir()
             .join("ZipNest-open")
-            .join(if stem.is_empty() {
-                "archive".to_string()
-            } else {
-                stem
-            });
+            .join(format!(
+                "{}-{}-{nonce}",
+                std::process::id(),
+                if stem.is_empty() { "archive" } else { &stem }
+            ));
         let dir = dir.to_string_lossy().into_owned();
+        if let Some(old) = self.open_entry_dir.replace(dir.clone()) {
+            if old != dir {
+                let _ = std::fs::remove_dir_all(&old);
+            }
+        }
         let req = ExtractRequest {
             archive_id: id,
             sources: vec![path.clone()],
@@ -4456,7 +4724,7 @@ impl App {
             Some(key) => {
                 self.open_after_extract = None;
                 self.job = None;
-                self.error = Some(self.t(&key));
+                self.error_key = Some(key.to_string()); self.error = Some(self.t(&key));
             }
         }
     }
@@ -4576,6 +4844,7 @@ impl App {
             self.show_create = true;
             self.create_sources.clear();
             self.create_dest = String::new();
+            self.clear_create_secrets();
         }
 
         if border.height() > 340.0 {
@@ -4657,7 +4926,10 @@ impl App {
                     then: PasswordThen::Extract(req),
                 });
             }
-            Some(key) => self.error = Some(self.t(&key)),
+            Some(key) => {
+                self.error_key = Some(key.to_string());
+                self.error = Some(self.t(&key));
+            }
         }
     }
 
@@ -4874,7 +5146,10 @@ impl App {
             // The question could not be asked (the archive went away, the
             // destination is not a full path). Reporting the reason is better
             // than starting a run whose conflict answer was never collected.
-            Err(e) => self.error = Some(self.t(&e.key)),
+            Err(e) => {
+                self.error_key = Some(e.key.to_string());
+                self.error = Some(self.t(&e.key));
+            }
         }
     }
 
@@ -4885,6 +5160,14 @@ impl App {
     fn begin_job(&mut self, job: JobState) {
         self.close_at = None;
         self.last_job_kind = job.kind;
+        // Every result window is a fresh snapshot of one job: lists left from
+        // the previous job (extract renames, conflict renames, skipped links,
+        // MOTW counts, failed-entry detail) must not leak into it.
+        self.renamed_entries.clear();
+        self.conflict_renamed_entries.clear();
+        self.motw_unmarked = 0;
+        self.error_detail.clear();
+        self.skipped_links.clear();
         self.job = Some(job);
     }
 
@@ -4903,13 +5186,6 @@ impl App {
             dest: req.dest.clone(),
             ..Default::default()
         });
-        // Last job's rename/failure lists belong to the last job.
-        self.renamed_entries.clear();
-        self.conflict_renamed_entries.clear();
-        self.motw_unmarked = 0;
-        self.error_detail.clear();
-        // 跳过链接的列表是创建任务的产物；解压窗口不该把它当成自己的。
-        self.skipped_links.clear();
         match self.svc.extract_with_delete(
             req.archive_id,
             req.sources,
@@ -4942,12 +5218,6 @@ impl App {
             title: self.t("test.title"),
             ..Default::default()
         });
-        // 上一次任务的名字改写 / 失败列表属于上一次任务。
-        self.renamed_entries.clear();
-        self.conflict_renamed_entries.clear();
-        self.motw_unmarked = 0;
-        self.error_detail.clear();
-        self.skipped_links.clear();
         match self.svc.test_archive(req.archive_id, req.sources, password) {
             Ok(jid) => {
                 if let Some(job) = self.job.as_mut() {
@@ -5008,7 +5278,10 @@ impl App {
                     then: PasswordThen::Test(req),
                 });
             }
-            Some(key) => self.error = Some(self.t(&key)),
+            Some(key) => {
+                self.error_key = Some(key.to_string());
+                self.error = Some(self.t(&key));
+            }
         }
     }
 
@@ -5114,6 +5387,13 @@ impl App {
                     let path = prompt.path.clone();
                     self.open_archive_with_password(&path, Some(password));
                 }
+                PasswordThen::QuickExtract { path, how } => {
+                    let target = prompt.path.clone();
+                    self.open_archive_with_password(&target, Some(password));
+                    if self.archive.is_some() {
+                        self.quick_extract_open_archive(&path, how);
+                    }
+                }
                 PasswordThen::Extract(req) => {
                     self.show_extract = false;
                     match self.begin_extract(req.clone(), Some(password)) {
@@ -5129,8 +5409,14 @@ impl App {
                                 then: PasswordThen::Extract(req),
                             });
                         }
-                        Some(key) => self.error = Some(self.t(&key)),
+                        Some(key) => {
+                            self.error_key = Some(key.to_string());
+                            self.error = Some(self.t(&key));
+                        }
                     }
+                }
+                PasswordThen::Update(req) => {
+                    self.start_update(req, Some(password));
                 }
                 PasswordThen::Test(req) => {
                     match self.begin_test(req.clone(), Some(password)) {
@@ -5144,7 +5430,10 @@ impl App {
                                 then: PasswordThen::Test(req),
                             });
                         }
-                        Some(key) => self.error = Some(self.t(&key)),
+                        Some(key) => {
+                            self.error_key = Some(key.to_string());
+                            self.error = Some(self.t(&key));
+                        }
                     }
                 }
             }
@@ -5359,6 +5648,17 @@ impl App {
         self.create_confirm_overwrite = false;
         self.create_confirm_volumes = 0;
         self.create_confirm_dest.clear();
+        // The wizard is over: a password typed for it must not stay in memory
+        // to pre-fill the next one (a new archive silently encrypted with a
+        // forgotten password, or the dots on screen revealing it was typed).
+        self.clear_create_secrets();
+    }
+
+    /// Drop the create wizard's password fields. Called wherever the wizard is
+    /// closed or reopened, and once a job has taken the values over.
+    fn clear_create_secrets(&mut self) {
+        self.create_password.clear();
+        self.create_password_confirm.clear();
     }
 
     /// Everything the create page is for: sources, destination, format, level,
@@ -5473,6 +5773,23 @@ impl App {
                         let sel = self.create_format == f;
                         if theme::chip(ui, sel, f).clicked() {
                             self.create_format = f.to_string();
+                            // Format-specific extras must not survive a format
+                            // that cannot use them: SFX and split volumes are
+                            // 7z/ZIP-only, header encryption is 7z-only, and
+                            // the TAR family cannot encrypt at all. Leaving
+                            // them set made the engine refuse the whole job
+                            // with a generic "operation failed".
+                            if f != "7z" {
+                                self.create_encrypt_names = false;
+                                self.create_sfx = false;
+                            }
+                            if !matches!(f, "zip" | "7z") {
+                                self.create_volume = "off".into();
+                            }
+                            if matches!(f, "tar" | "tar.gz" | "tar.bz2" | "tar.xz") {
+                                self.create_password.clear();
+                                self.create_password_confirm.clear();
+                            }
                             self.create_dest = retarget_archive_ext(&self.create_dest, f);
                             self.refresh_default_dest();
                         }
@@ -5549,29 +5866,42 @@ impl App {
                 let mark = theme::check_field(ui, &lbl, &mut self.create_encrypt_names, true);
                 self.help_hint(ui, mark, &lbl, &hint);
             }
-            let label = self.t("create.volume");
-            let hint = self.t("help.volume");
-            let (_, mark) = theme::field(ui, &label, true, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for v in ["off", "10m", "100m", "1g", "custom"] {
-                        let sel = self.create_volume == v;
-                        let lbl = self.t(&format!("create.volume.{v}"));
-                        if theme::chip(ui, sel, &lbl).clicked() {
-                            self.create_volume = v.to_string();
+            // Volumes exist for ZIP and 7z only. Showing the chips for the TAR
+            // family let the user pick one and then fail at the engine with a
+            // generic error, so the row only appears where it applies.
+            if matches!(self.create_format.as_str(), "zip" | "7z") {
+                let label = self.t("create.volume");
+                let hint = self.t("help.volume");
+                let (_, mark) = theme::field(ui, &label, true, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for v in ["off", "10m", "100m", "1g", "custom"] {
+                            let sel = self.create_volume == v;
+                            let lbl = self.t(&format!("create.volume.{v}"));
+                            if theme::chip(ui, sel, &lbl).clicked() {
+                                self.create_volume = v.to_string();
+                            }
                         }
-                    }
-                    if self.create_volume == "custom" {
-                        ui.add_sized(
-                            [80.0, theme::CONTROL_H],
-                            egui::TextEdit::singleline(&mut self.create_custom_volume),
-                        );
-                    }
+                        if self.create_volume == "custom" {
+                            ui.add_sized(
+                                [80.0, theme::CONTROL_H],
+                                egui::TextEdit::singleline(&mut self.create_custom_volume),
+                            );
+                        }
+                    });
                 });
-            });
-            self.help_hint(ui, mark, &label, &hint);
+                self.help_hint(ui, mark, &label, &hint);
+            }
             if self.create_format == "7z" {
                 let lbl = self.t("create.sfx");
-                theme::check_field(ui, &lbl.clone(), &mut self.create_sfx, false);
+                if theme::check_field(ui, &lbl.clone(), &mut self.create_sfx, false).is_some_and(|r| r.changed()) {
+                    // A self-extracting archive is an .exe by nature: keep the
+                    // destination's extension in step so double-clicking the
+                    // result runs it instead of reopening it in ZipNest.
+                    self.create_dest = retarget_archive_ext(&self.create_dest, if self.create_sfx { "exe" } else { "7z" });
+                    if self.create_sfx && self.create_volume != "off" {
+                        self.create_volume = "off".into();
+                    }
+                }
             }
     }
 
@@ -5594,7 +5924,15 @@ impl App {
             let dest_absolute = std::path::Path::new(&dest).is_absolute();
             let password_ok = self.create_password.is_empty()
                 || self.create_password == self.create_password_confirm;
-            let can = !self.create_sources.is_empty() && dest_absolute && password_ok;
+            // A custom volume size that does not parse (or is below the floor)
+            // is not "no volumes": it is a value the user typed and must fix.
+            // Silently dropping to a single file hid the mistake.
+            let custom_volume_bad = self.create_volume == "custom"
+                && parse_volume(&self.create_custom_volume).is_none();
+            let can = !self.create_sources.is_empty()
+                && dest_absolute
+                && password_ok
+                && !custom_volume_bad;
             // Writing over an existing archive replaces it atomically and
             // irreversibly: `create.rs` renames the finished temp file onto the
             // target, so the old one is gone whatever the user meant. The
@@ -5606,14 +5944,18 @@ impl App {
             // 也不会被碰 —— 只看那个文件，分卷覆盖掉别人的整串旧卷时一个字都
             // 不会提示。所以两支互斥：不分卷问那个文件，分卷问那串同名卷。
             let replaces_file = dest_absolute && std::path::Path::new(&dest).is_file();
-            let volume_bytes = match self.create_volume.as_str() {
-                "off" => None,
-                "10m" => Some(10 * 1024 * 1024),
-                "100m" => Some(100 * 1024 * 1024),
-                "1g" => Some(1024 * 1024 * 1024),
-                "custom" => parse_volume(&self.create_custom_volume),
-                _ => None,
-            };
+                            let volume_bytes = if matches!(self.create_format.as_str(), "zip" | "7z") {
+                                match self.create_volume.as_str() {
+                                    "off" => None,
+                                    "10m" => Some(10 * 1024 * 1024),
+                                    "100m" => Some(100 * 1024 * 1024),
+                                    "1g" => Some(1024 * 1024 * 1024),
+                                    "custom" => parse_volume(&self.create_custom_volume),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            };
             // A destination that vanished between frames must not leave the
             // question standing. 分卷那一支也是：确认框挂着的每一帧都会走到这里，
             // 所以这里只查一个 `.001` 的 metadata，不扫目录 —— 数卷只在用户
@@ -5690,8 +6032,10 @@ impl App {
                             "create.need_sources"
                         } else if !dest_absolute {
                             "create.need_dest"
-                        } else {
+                        } else if !password_ok {
                             "create.need_password"
+                        } else {
+                            "create.need_volume"
                         };
                         ui.add(
                             egui::Label::new(
@@ -5784,12 +6128,14 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        self.error = Some(self.t(&e.key));
+                        self.error_key = Some(e.key.to_string()); self.error = Some(self.t(&e.key));
                         self.job = None;
                     }
                 }
                 // The job takes over from here: the progress window reports it
-                // and the form has said everything it has to say.
+                // and the form has said everything it has to say. The password
+                // has been handed to the job; the form must not keep it.
+                self.clear_create_secrets();
                 finished = true;
             }
             if cancel_clicked || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -6116,18 +6462,11 @@ impl App {
             .iter()
             .map(|e| e.trim_start_matches('.').to_ascii_lowercase())
             .collect();
-        // Empty means "everything a default claim may cover" (a fresh profile
-        // and the installer's own call); show it as such so a first-time user
-        // sees the real state rather than a wall of unticked boxes.
-        if ticked.is_empty() {
-            ticked = self
-                .settings
-                .assoc_extensions
-                .clone()
-                .into_iter()
-                .map(|e| e.trim_start_matches('.').to_ascii_lowercase())
-                .collect();
-        }
+        // An empty list is a real state ("nothing ticked") and is shown as
+        // such: every box unticked. A fresh profile never starts empty
+        // (`Settings::default` lists every default-claim format explicitly), so
+        // there is nothing to fall back to here — the old fallback re-mapped
+        // the empty list onto itself and showed the wrong thing anyway.
         let mut changed = false;
         // Four equal cells per row when the column can afford it, three when it
         // cannot: the widest cell (SquashFS plus its extension and the
@@ -6296,6 +6635,10 @@ impl App {
         let svc = self.svc.clone();
         let assoc = self.settings.associate;
         let menu = self.settings.context_menu;
+        // What the user ticked, canonicalised once: the same list decides
+        // what `shell_register` writes, what `claim_default_formats` takes
+        // over and what `release_defaults_for` hands back.
+        let ticked = claimed_extensions(&self.settings.assoc_extensions);
         let exe = std::env::current_exe().unwrap_or_default();
         match svc.shell_register(
             &exe,
@@ -6316,19 +6659,34 @@ impl App {
                 self.settings.associate = r.associate;
                 self.settings.context_menu = r.context_menu;
                 self.notice = r.warnings.first().cloned();
-                // Registering `Classes` is only half of it: where Windows
-                // has already recorded a handler for a format, the OS keeps
-                // using that until the record itself is replaced.
-                if assoc {
-                    let failed = claim_default_formats(&self.settings.assoc_extensions);
+                if r.associate {
+                    // Registering `Classes` is only half of it: where Windows
+                    // has already recorded a handler for a format, the OS keeps
+                    // using that until the record itself is replaced.
+                    let failed = claim_default_formats(&ticked);
                     if !failed.is_empty() && self.notice.is_none() {
                         self.notice = Some("settings.shell.claim_partial".into());
                     }
+                    // ...and the other half of "unticking hands one straight
+                    // back": the UserChoice record Windows actually follows is
+                    // not touched by `assoc_ops_for`'s Classes cleanup, so every
+                    // format the user did not tick is released here. The
+                    // release is conditional on the record still being ours, so
+                    // it can never take a format the user gave to another app.
+                    let unticked: Vec<String> = zipnest_ipc::shell::default_claim_extensions()
+                        .into_iter()
+                        .filter(|ext| !ticked.iter().any(|t| t == ext))
+                        .map(str::to_string)
+                        .collect();
+                    let _ = zipnest_ipc::shell::release_defaults_for(
+                        unticked.iter().map(String::as_str),
+                    );
                 } else {
-                    // Associations switched off entirely: give every format we
-                    // still own back, including the `FileExts` record, so Windows
-                    // stops opening archives with a ProgID we just removed.
-                    let _ = release_default_formats(&[]);
+                    // Associations off (or the Classes registration was
+                    // refused): give every format we still own back, including
+                    // the `FileExts` record, so Windows stops opening archives
+                    // with a ProgID we just removed.
+                    let _ = zipnest_ipc::shell::release_defaults();
                 }
                 // The rows are a snapshot of the registry: re-read them so
                 // the status line reflects this very save.
@@ -6336,7 +6694,7 @@ impl App {
             }
             Err(e) => self.notice = Some(e.key),
         }
-        let _ = svc.settings_set(SettingsPatch {
+        if let Err(e) = svc.settings_set(SettingsPatch {
             assoc_extensions: Some(self.settings.assoc_extensions.clone()),
             associate: Some(self.settings.associate),
             context_menu: Some(self.settings.context_menu),
@@ -6350,9 +6708,40 @@ impl App {
             auto_check_update: Some(self.settings.auto_check_update),
             auto_close_after_job: Some(self.settings.auto_close_after_job),
             ..Default::default()
-        });
-        if self.settings.language != "system" {
-            self.lang = self.settings.language.clone();
+        }) {
+            // The file could not be written (unreadable at startup, disk full,
+            // read-only). Say so and keep the page open instead of closing as
+            // if the change had been saved.
+            self.notice = Some(e.key);
+            return;
+        }
+        // "Follow the system" is a real language choice: switching back to it
+        // has to take effect now, not on the next launch.
+        self.lang = match self.settings.language.as_str() {
+            "zh-CN" | "en-US" => self.settings.language.clone(),
+            _ => i18n::os_language().to_string(),
+        };
+        self.settings_snapshot = None;
+        self.show_settings = false;
+    }
+
+    /// Leave the Settings page without saving: put back the settings as they
+    /// were when the page opened, including the theme and zoom the chips
+    /// applied on click.
+    fn cancel_settings(&mut self) {
+        if let Some(snapshot) = self.settings_snapshot.take() {
+            let look_changed = snapshot.theme_mode != self.settings.theme_mode
+                || snapshot.ui_zoom != self.settings.ui_zoom;
+            self.settings = snapshot;
+            if look_changed {
+                let ctx = self.ctx.clone();
+                theme::apply_setting(&ctx, &self.settings.theme_mode);
+                let zoom = self.settings.ui_zoom.clamp(100, 200) as f32 / 100.0;
+                ctx.set_zoom_factor(zoom);
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(
+                    min_inner_size(zoom),
+                ));
+            }
         }
         self.show_settings = false;
     }
@@ -6391,9 +6780,13 @@ impl App {
                 // only half did.
                 self.settings_body(ui);
             });
-        // Escape leaves, Enter saves — what a settings surface is expected to do.
-        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        // Escape leaves, Enter saves — what a settings surface is expected to
+        // do. Keys are consumed so they do not also close another dialog that
+        // happens to be open, and Enter inside a text field (a path being
+        // typed) commits the field instead of saving the whole page.
+        let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let enter = !ctx.egui_wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         (save || enter, close || back || escape)
     }
 
@@ -6719,17 +7112,24 @@ impl App {
 
     fn error_window(&mut self, ctx: &egui::Context) {
         if let Some(err) = self.error.clone() {
-            let mut open = true;
+            // A Modal, like the job window: the job window is `egui::Modal`
+            // (Foreground order + full-screen backdrop), and a plain
+            // `egui::Window` (Middle order) drawn "after" it sat *under* that
+            // backdrop and could not be clicked. A failed extract keeps the
+            // job window up and opens this one with the per-entry reasons, so
+            // the list was unreachable until the job window was dismissed.
+            // Same layer, drawn later ⇒ on top of the job window.
             let mut dismissed = false;
-            egui::Window::new(self.t("error.title"))
-                .collapsible(false)
-                .resizable(false)
-                .title_bar(false)
-                .frame(theme::dialog_frame(ctx))
-                .open(&mut open)
-                .default_width(430.0)
+            let mut close = false;
+            let title = self.t("error.title");
+            let frame = theme::dialog_frame(ctx);
+            let dark = ctx.style_of(ctx.theme()).visuals.dark_mode;
+            let response = egui::Modal::new(egui::Id::unique("zipnest-error-window"))
+                .backdrop_color(egui::Color32::from_black_alpha(if dark { 120 } else { 70 }))
+                .frame(frame)
                 .show(ctx, |ui| {
-                    if theme::dialog_header(ui, &self.t("error.title"), Some(&self.t("job.close"))) {
+                    ui.set_width(430.0);
+                    if theme::dialog_header(ui, &title, Some(&self.t("job.close"))) {
                         dismissed = true;
                     }
                     ui.colored_label(error_color(ui), err);
@@ -6748,11 +7148,11 @@ impl App {
                             });
                     }
                     if ui.button(self.t("job.close")).clicked() {
-                        self.error = None;
-                        self.error_detail.clear();
+                        close = true;
                     }
                 });
-            if !open || dismissed {
+            let backdrop = response.backdrop_response.clicked();
+            if close || dismissed || backdrop {
                 self.error = None;
                 self.error_detail.clear();
             }
@@ -6926,7 +7326,12 @@ impl App {
                 if j.finished {
                     if j.ok {
                         if !j.dest.is_empty() && j.kind != JobKind::Test {
-                            job_path_box(ui, &self.t("job.output"), &j.dest);
+                            let shown = if j.output_file.is_empty() {
+                                j.dest.as_str()
+                            } else {
+                                j.output_file.as_str()
+                            };
+                            job_path_box(ui, &self.t("job.output"), shown);
                             ui.add_space(12.0);
                             let count = j.done_items.max(j.total_items);
                             let bytes = if j.done_bytes > 0 {
@@ -7362,7 +7767,7 @@ fn default_archive_path(sources: &[String], format: &str) -> Option<String> {
 /// switching the format after browsing does not leave `out.zip` behind while
 /// writing 7z data. Paths without a known extension are left untouched.
 fn retarget_archive_ext(dest: &str, format: &str) -> String {
-    const KNOWN: [&str; 6] = ["tar.bz2", "tar.gz", "tar.xz", "zip", "7z", "tar"];
+    const KNOWN: [&str; 7] = ["tar.bz2", "tar.gz", "tar.xz", "zip", "7z", "tar", "exe"];
     let lower = dest.to_ascii_lowercase();
     for ext in KNOWN {
         let suffix = format!(".{ext}");
@@ -7373,6 +7778,16 @@ fn retarget_archive_ext(dest: &str, format: &str) -> String {
     dest.to_string()
 }
 
+/// Smallest custom volume size accepted, in bytes. A bare "100" used to mean
+/// 100 bytes per volume — a 100 MB archive became a million tiny files. The
+/// unit-less number is now read as megabytes (matching how people type
+/// "100" in a "分卷大小 (MB)" field), and anything below this floor is refused.
+const MIN_VOLUME_BYTES: u64 = 64 * 1024;
+
+/// Parse a custom volume size: `100m`, `1g`, `512k`, or a bare number read as
+/// megabytes. Fractions are accepted with an explicit unit (`1.5g`); NaN,
+/// infinity and values that overflow are rejected instead of saturating to
+/// `u64::MAX`.
 fn parse_volume(input: &str) -> Option<u64> {
     let s = input.trim().to_lowercase();
     if s.is_empty() {
@@ -7385,12 +7800,19 @@ fn parse_volume(input: &str) -> Option<u64> {
     } else if let Some(rest) = s.strip_suffix('g') {
         (rest, 1024 * 1024 * 1024)
     } else {
-        (s.as_str(), 1u64)
+        // No unit: megabytes, the unit the hint and the presets use.
+        (s.as_str(), 1024 * 1024)
     };
-    num.parse::<f64>()
-        .ok()
-        .map(|n| (n * mult as f64) as u64)
-        .filter(|n| *n > 0)
+    let n = num.trim().parse::<f64>().ok()?;
+    if !n.is_finite() || n <= 0.0 {
+        return None;
+    }
+    let bytes = n * mult as f64;
+    if !bytes.is_finite() || bytes > u64::MAX as f64 {
+        return None;
+    }
+    let bytes = bytes as u64;
+    (bytes >= MIN_VOLUME_BYTES).then_some(bytes)
 }
 
 /// 目标位置上已有的、下一次分卷压缩会替换掉的卷数量。
@@ -7594,13 +8016,19 @@ impl eframe::App for App {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
             }
         }
-        // A success notice is a toast: three seconds and it is gone.
+        // A success notice is a toast: three seconds and it is gone. Only the
+        // notice the timer was started for is cleared: a later notice (a
+        // "copied" confirmation, a busy line, a new result) overwrote the
+        // text without touching the timer, and the stale deadline then wiped
+        // that new message the moment it fired.
         if self
             .notice_until
             .is_some_and(|at| std::time::Instant::now() >= at)
         {
             self.notice_until = None;
-            self.notice = None;
+            if self.notice.as_deref().is_some_and(|n| n.starts_with("job.")) {
+                self.notice = None;
+            }
             // One more frame to repaint the strip without the line.
             ctx.request_repaint();
         } else if self.notice_until.is_some() {
@@ -7721,19 +8149,8 @@ impl eframe::App for App {
         // Consume launch intents: our own command line plus anything a later
         // launch forwarded through the single-instance queue (only the primary
         // window owns that queue).
-        if let Some(path) = self.launch_open.take() {
-            // Our own command line: `--extract` is the "解压到…" verb, and it
-            // has to open the dialog too — not just the archive.
-            let then_extract = std::mem::take(&mut self.launch_extract);
-            self.apply_launch(if then_extract {
-                single_instance::LaunchRequest::Extract(path)
-            } else {
-                single_instance::LaunchRequest::Open(path)
-            });
-        }
-        if !self.launch_add.is_empty() {
-            let paths = std::mem::take(&mut self.launch_add);
-            self.apply_launch(single_instance::LaunchRequest::Add(paths));
+        if let Some(request) = self.launch_request.take() {
+            self.apply_launch(request);
         }
         if self.is_primary {
             for request in single_instance::take_queue() {
@@ -7746,8 +8163,12 @@ impl eframe::App for App {
             self.reopen_after_update_pending = false;
             self.reopen_after_update();
         }
-        // One-click verbs that were queued behind a running job run now.
+        // One-click verbs that were queued behind a running job run now. A
+        // pending conflict or password question owns the open archive, so the
+        // next queued archive waits until it is answered.
         if !self.job_running()
+            && self.conflict_prompt.is_none()
+            && self.password_prompt.is_none()
             && (!self.quick_extract_queue.is_empty() || !self.quick_add_queue.is_empty())
         {
             self.drain_quick_queues();
@@ -7777,6 +8198,7 @@ impl eframe::App for App {
                 self.create_sources = dropped;
                 self.create_dest = String::new();
                 self.show_create = true;
+                self.clear_create_secrets();
                 self.refresh_default_dest();
             }
         }
@@ -7829,7 +8251,7 @@ impl eframe::App for App {
             if save {
                 self.save_settings();
             } else if close {
-                self.show_settings = false;
+                self.cancel_settings();
             }
         } else if self.show_create {
             // The create wizard is a page too (see `create_page`): one window,
@@ -9451,8 +9873,12 @@ fn page_rows(viewport_h: f32, row_h: f32) -> usize {
 /// anchor (the row the selection started at) to the new one.
 ///
 /// Returns the new `(cursor, anchor, selected paths)`; the caller assigns them.
-fn apply_nav_selection(
-    paths: &[String],
+///
+/// `paths` is anything whose items expose a `path: String` field (the real
+/// rows are `EntryDto`), so the keyboard handler can pass the live row list
+/// without copying every path into a throwaway `Vec<String>` each frame.
+fn apply_nav_selection<T: NavPath>(
+    paths: &[T],
     current: Option<usize>,
     anchor: Option<usize>,
     target: usize,
@@ -9467,10 +9893,27 @@ fn apply_nav_selection(
     } else {
         (target, target, target)
     };
-    for path in &paths[lo..=hi] {
-        selected.insert(path.clone());
+    for row in &paths[lo..=hi] {
+        selected.insert(row.nav_path().to_string());
     }
     (target, anchor_out, selected)
+}
+
+/// What [`apply_nav_selection`] needs from a row.
+trait NavPath {
+    fn nav_path(&self) -> &str;
+}
+
+impl NavPath for String {
+    fn nav_path(&self) -> &str {
+        self
+    }
+}
+
+impl NavPath for zipnest_ipc::EntryDto {
+    fn nav_path(&self) -> &str {
+        &self.path
+    }
 }
 
 #[cfg(test)]

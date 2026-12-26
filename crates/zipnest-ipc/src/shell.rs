@@ -106,14 +106,19 @@ fn prog_id(ext: &str) -> String {
     format!("ZipNest.{ext}")
 }
 
-/// Canonicalise a user-chosen extension list: lower case, only supported
-/// extensions, no duplicates, in [`supported_extensions`] order.
+/// Canonicalise a user-chosen extension list: lower case, only extensions that
+/// may be claimed as the default handler, no duplicates, in
+/// [`default_claim_extensions`] order.
 ///
 /// Used on the way in (settings) and on the way out (registry ops), so a
 /// hand-edited `settings.json` can never register something we do not ship a
-/// handler for.
+/// handler for — and in particular can never make `.msi` / `.chm` / `.cab` the
+/// default handler. Those are open-with-only: double-clicking them means
+/// "install" / "open help", so the `Claim::Default` table is the whitelist,
+/// not `supported_extensions()` (which includes them for the 打开方式 list).
 pub fn normalise_extensions(list: &[String]) -> Vec<String> {
-    supported_extensions().iter()
+    default_claim_extensions()
+        .iter()
         .filter(|ext| {
             list.iter()
                 .any(|want| want.trim().trim_start_matches('.').eq_ignore_ascii_case(ext))
@@ -819,17 +824,17 @@ mod win32 {
         let (root, sub) = split(key);
         let mut sub_w = wide(&sub); sub_w.push(0);
         let mut hkey = 0isize;
+        // Open, never create: `RegCreateKeyExW` here left an empty
+        // `OpenWithProgids` key (and empty `.ext` keys) behind on uninstall.
+        // A missing key means there is no value to delete — the caller treats
+        // ERROR_FILE_NOT_FOUND as a no-op.
         let rc = unsafe {
-            RegCreateKeyExW(
+            RegOpenKeyExW(
                 root,
                 sub_w.as_ptr(),
                 0,
-                std::ptr::null(),
-                0,
                 KEY_SET_VALUE | KEY_WOW64_64KEY,
-                std::ptr::null(),
                 &mut hkey,
-                std::ptr::null_mut(),
             )
         };
         if rc != ERROR_SUCCESS {

@@ -1090,6 +1090,7 @@ impl IpcService {
         id: u64,
         add: Vec<String>,
         remove_paths: Vec<String>,
+        password: Option<String>,
     ) -> Result<u64, IpcError> {
         if add.is_empty() && remove_paths.is_empty() {
             return Err(IpcError::new("error.update_empty"));
@@ -1100,11 +1101,14 @@ impl IpcService {
             .path(id)
             .ok_or_else(|| IpcError::new("error.not_an_archive"))?;
         let entries = self.cached_entries(id)?;
-        let password = self.registry.password(id);
+        let password = password.or_else(|| self.registry.password(id));
         let emit = Arc::clone(&self.emit);
 
         // The container decides whether this is even possible. Done before the
         // job so the UI gets the refusal synchronously and can explain it.
+        // `container_name` is `None` for a multi-volume set: editing one in
+        // place would rewrite `.001` as a whole single-file archive beside the
+        // stale `.002…`, and the next open would splice the old tail onto it.
         let format = {
             let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
             guard
@@ -1121,9 +1125,15 @@ impl IpcService {
             // path the archive does not hold is reported rather than ignored.
             // A name the archive does not hold is the specific reason, so it is
             // reported before the "selection expanded to nothing" fallback.
+            //
+            // "Holds" means `select_entries` would match something: a folder
+            // that exists only as a prefix of deeper entries (archives written
+            // without directory items list it as a synthetic folder, and the
+            // user can select it) has no entry of its own, so an exact-path
+            // match rejected removing it every time.
             for p in &remove_paths {
-                let found = entries.iter().any(|e| normalized(&e.path) == normalized(p));
-                if !found {
+                let expanded = select_entries(&entries, std::slice::from_ref(p));
+                if normalized(p).is_empty() || expanded.is_empty() {
                     return Err("error.update_missing_entry".into());
                 }
             }
@@ -1139,6 +1149,21 @@ impl IpcService {
             };
             if !remove_paths.is_empty() && wanted.is_empty() {
                 return Err("error.update_nothing_to_remove".into());
+            }
+            // Re-encrypting the kept entries needs the archive's password. An
+            // AES-encrypted ZIP opens without one (the names are readable), so
+            // the edit would otherwise fail deep inside the engine with a
+            // generic error instead of asking for the password.
+            let wanted_set: std::collections::HashSet<u32> = wanted.iter().copied().collect();
+            let kept_needs_password = entries
+                .iter()
+                .any(|e| !wanted_set.contains(&e.index) && e.encrypted);
+            if kept_needs_password && password.is_none() {
+                emit(
+                    "password_required",
+                    serde_json::json!({ "archive_id": id }),
+                );
+                return Err("error.password_required".into());
             }
 
             // The adds keep their own basename inside the archive.
@@ -1187,6 +1212,10 @@ impl IpcService {
                 level: None,
                 method: None,
                 password: password.clone(),
+                // Keep header encryption: an archive opened only because the
+                // engine asked for a password to read its index must stay
+                // that way after the rewrite, or its file names become plain.
+                encrypt_names: guard.0.header_encrypted(),
             };
             let mut throttle = ProgressThrottle::new(PROGRESS_MIN_INTERVAL);
             let mut last_path = String::new();
@@ -1388,7 +1417,10 @@ impl IpcService {
         dest: String,
         options: CreateRequest,
     ) -> Result<u64, IpcError> {
-        if sources.is_empty() || dest.trim().is_empty() {
+        if sources.is_empty()
+            || dest.trim().is_empty()
+            || !std::path::Path::new(&dest).is_absolute()
+        {
             return Err(IpcError::new("error.io"));
         }
         let opts = options.into_engine_options()?;

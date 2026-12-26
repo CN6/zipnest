@@ -138,15 +138,25 @@ pub fn manifest_agent() -> ureq::Agent {
         .timeout_global(Some(source::MANIFEST_BUDGET))
         .max_redirects(2)
         .max_redirects_will_error(true)
+        // Every real mirror is HTTPS; this also refuses an https→http
+        // redirect. The local `ZIPNEST_UPDATE_BASE` override may be plain
+        // http, so it is the one exemption.
+        .https_only(!source::using_override())
         .build()
         .into()
 }
 
 /// Fetch and verify the manifest from the first source that works.
 ///
-/// Returns the manifest, the raw bytes it was parsed from, and the source that
-/// answered. The bytes are returned because the signature covers exactly them.
-pub fn fetch_manifest(agent: &ureq::Agent, user_agent: &str) -> Result<(manifest::Manifest, Vec<u8>, String), UpdateError> {
+/// Returns the manifest, the raw bytes it was parsed from, the detached
+/// signature, and the source that answered. The bytes and signature are
+/// returned because the signature covers exactly those bytes and the app
+/// stores both beside a verified download so the next launch can re-verify it
+/// offline.
+pub fn fetch_manifest(
+    agent: &ureq::Agent,
+    user_agent: &str,
+) -> Result<(manifest::Manifest, Vec<u8>, Vec<u8>, String), UpdateError> {
     let mut last = UpdateError::Source("no manifest source".into());
     for (m_url, s_url) in source::manifest_sources() {
         // Both files, from the same source: a manifest from one mirror with a
@@ -171,7 +181,7 @@ pub fn fetch_manifest(agent: &ureq::Agent, user_agent: &str) -> Result<(manifest
             continue;
         }
         match manifest::Manifest::parse(&bytes) {
-            Ok(m) => return Ok((m, bytes, m_url)),
+            Ok(m) => return Ok((m, bytes, sig, m_url)),
             Err(e) => last = e,
         }
     }
@@ -212,7 +222,7 @@ pub fn check(
     current: &str,
     lang: &str,
 ) -> Result<Option<Offer>, UpdateError> {
-    let (manifest, _bytes, _src) = fetch_manifest(agent, user_agent)?;
+    let (manifest, _bytes, _sig, _src) = fetch_manifest(agent, user_agent)?;
     if !version::is_newer(current, &manifest.version) {
         return Ok(None);
     }

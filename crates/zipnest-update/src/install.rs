@@ -253,8 +253,93 @@ impl InstallResult {
 /// `/D=` must be the **last** parameter and must **not** be quoted (spaces are
 /// fine unquoted). Passing it means a user who moved the install still gets the
 /// update in the right place, instead of a second copy in the default location.
-pub fn silent_params(install_dir: &Path) -> String {
-    format!("/S /D={}", install_dir.display())
+///
+/// Built as an `OsString` so a path with unrepresentable characters is not
+/// flattened through `to_string_lossy` (which would turn them into U+FFFD and
+/// silently point the installer at a different directory).
+pub fn silent_params(install_dir: &Path) -> std::ffi::OsString {
+    let mut s = std::ffi::OsString::from("/S /D=");
+    s.push(install_dir.as_os_str());
+    s
+}
+
+/// The directory every downloaded installer lives in:
+/// `%LOCALAPPDATA%\ZipNest\updates`.
+pub fn updates_root() -> PathBuf {
+    data_dir().join("updates")
+}
+
+/// Decide whether an `--apply-update` request is one this updater may act on.
+///
+/// The watcher is an ordinary exe the user can start by hand, so its arguments
+/// must not be trusted: without these checks any local process could run
+/// `zipnest-updater.exe --apply-update --setup evil.exe …` and get an arbitrary
+/// binary elevated through the UAC prompt the watcher raises. A request is only
+/// accepted when
+///  * it carries a well-formed SHA-256 (the watcher refuses to run an installer
+///    it cannot re-hash),
+///  * the version is a plain path component,
+///  * the install directory is the one the installer recorded in the registry
+///    (`recorded_install_dir()`), and
+///  * the setup exe is a `*-setup.exe` directly inside
+///    `<updates root>\<version>\` — the app's own download cache, nowhere else.
+pub fn validate_apply_request(
+    setup: &Path,
+    install_dir: &Path,
+    version: &str,
+    sha256: Option<&str>,
+    recorded_install_dir: Option<&str>,
+) -> Result<(), String> {
+    validate_apply_request_in(
+        setup,
+        install_dir,
+        version,
+        sha256,
+        recorded_install_dir,
+        &updates_root(),
+    )
+}
+
+fn validate_apply_request_in(
+    setup: &Path,
+    install_dir: &Path,
+    version: &str,
+    sha256: Option<&str>,
+    recorded_install_dir: Option<&str>,
+    updates_root: &Path,
+) -> Result<(), String> {
+    let Some(sha) = sha256 else {
+        return Err("missing --sha256".into());
+    };
+    if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("malformed --sha256".into());
+    }
+    if version.is_empty()
+        || version
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')))
+        || version.contains("..")
+    {
+        return Err(format!("bad version: {version}"));
+    }
+    let Some(recorded) = recorded_install_dir else {
+        return Err("no recorded install directory".into());
+    };
+    if !same_dir(Path::new(recorded), install_dir) {
+        return Err("install directory does not match the recorded install".into());
+    }
+    let expected_dir = updates_root.join(version);
+    if setup.parent() != Some(expected_dir.as_path()) {
+        return Err("setup is not in the app's update cache".into());
+    }
+    let name = setup
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if !name.ends_with("-setup.exe") || name.contains(['/', '\\']) || name.contains("..") {
+        return Err("setup is not a ZipNest installer".into());
+    }
+    Ok(())
 }
 
 /// Where downloads and the updater copy live.
@@ -445,6 +530,29 @@ pub fn write_ready(r: &ReadyInstall) -> std::io::Result<()> {
     write_ready_to(&ready_path(), r)
 }
 
+/// Record a verified installer together with the raw bytes and detached
+/// signature of the signed manifest it was verified against, so a later launch
+/// can re-prove the record offline. The ready record is only written when the
+/// manifest copy is stored too: without it the record is not trusted on restore.
+pub fn write_ready_with_manifest(
+    r: &ReadyInstall,
+    manifest_bytes: &[u8],
+    signature: &[u8],
+) -> std::io::Result<()> {
+    write_ready_with_manifest_in(&ready_path(), &signed_manifest_path(), r, manifest_bytes, signature)
+}
+
+fn write_ready_with_manifest_in(
+    ready_path: &Path,
+    manifest_path: &Path,
+    r: &ReadyInstall,
+    manifest_bytes: &[u8],
+    signature: &[u8],
+) -> std::io::Result<()> {
+    write_signed_manifest_to(manifest_path, manifest_bytes, signature)?;
+    write_ready_to(ready_path, r)
+}
+
 fn write_ready_to(path: &Path, r: &ReadyInstall) -> std::io::Result<()> {
     write_json_atomic(path, r)
 }
@@ -460,6 +568,39 @@ fn read_ready_from(path: &Path) -> Option<ReadyInstall> {
 
 pub fn clear_ready() {
     let _ = std::fs::remove_file(ready_path());
+    let _ = std::fs::remove_file(signed_manifest_path());
+}
+
+/// Raw bytes of the signed manifest the current ready record was verified
+/// against, stored beside the record so [`read_ready`]'s caller can re-verify
+/// the record against it offline at the next launch.
+pub fn signed_manifest_path() -> PathBuf {
+    data_dir().join("update-manifest.signed")
+}
+
+pub fn write_signed_manifest(bytes: &[u8], sig: &[u8]) -> std::io::Result<()> {
+    write_signed_manifest_to(&signed_manifest_path(), bytes, sig)
+}
+
+fn write_signed_manifest_to(path: &Path, bytes: &[u8], sig: &[u8]) -> std::io::Result<()> {
+    let mut blob = Vec::with_capacity(4 + sig.len() + bytes.len());
+    blob.extend_from_slice(&(sig.len() as u32).to_le_bytes());
+    blob.extend_from_slice(sig);
+    blob.extend_from_slice(bytes);
+    write_bytes_atomic(path, &blob)
+}
+
+/// `(manifest bytes, signature)` as stored by [`write_signed_manifest`].
+pub fn read_signed_manifest() -> Option<(Vec<u8>, Vec<u8>)> {
+    read_signed_manifest_from(&signed_manifest_path())
+}
+
+fn read_signed_manifest_from(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    let blob = std::fs::read(path).ok()?;
+    let len = u32::from_le_bytes(blob.get(..4)?.try_into().ok()?) as usize;
+    let sig = blob.get(4..4 + len)?.to_vec();
+    let bytes = blob.get(4 + len..)?.to_vec();
+    Some((bytes, sig))
 }
 
 /// Files the watcher and the app exchange to report the outcome of an install.
@@ -509,14 +650,18 @@ fn write_pending_to(path: &std::path::Path, p: &PendingInstall) -> std::io::Resu
 /// The temp name is per-process so two instances (a second user session, a
 /// portable copy) cannot clobber each other's half-written file.
 fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let json = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    write_bytes_atomic(path, &json)
+}
+
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let json = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, json)?;
+    std::fs::write(&tmp, bytes)?;
     if std::fs::rename(&tmp, path).is_err() {
         // Replacing an existing file can fail while something holds it open;
         // remove-then-rename is better than losing the record entirely.
@@ -604,7 +749,7 @@ pub fn stage_watcher() -> Result<PathBuf, String> {
 pub fn launch_installer(
     setup: &Path,
     install_dir: &Path,
-    expect_sha256: Option<&str>,
+    expect_sha256: &str,
 ) -> Result<LaunchOutcome, String> {
     use std::os::windows::ffi::OsStrExt;
 
@@ -614,16 +759,14 @@ pub fn launch_installer(
     // have replaced the file at that path in the meantime and had its own
     // bytes launched as administrator. The expected digest comes from the
     // Ed25519-signed manifest, not from the file.
-    if let Some(want) = expect_sha256 {
-        match crate::verify::sha256_file(setup) {
-            Ok(got) if got.eq_ignore_ascii_case(want) => {}
-            Ok(got) => {
-                return Err(format!(
-                    "the installer changed after it was verified ({got} != {want}); refusing to run it"
-                ))
-            }
-            Err(e) => return Err(format!("could not re-read the installer: {e}")),
+    match crate::verify::sha256_file(setup) {
+        Ok(got) if got.eq_ignore_ascii_case(expect_sha256) => {}
+        Ok(got) => {
+            return Err(format!(
+                "the installer changed after it was verified ({got} != {expect_sha256}); refusing to run it"
+            ))
         }
+        Err(e) => return Err(format!("could not re-read the installer: {e}")),
     }
 
     #[repr(C)]
@@ -665,7 +808,7 @@ pub fn launch_installer(
     };
     let verb: Vec<u16> = wide(std::ffi::OsStr::new("runas"));
     let file = wide(setup.as_os_str());
-    let params = wide(std::ffi::OsStr::new(&silent_params(install_dir)));
+    let params = wide(&silent_params(install_dir));
     let dir = wide(install_dir.as_os_str());
 
     let mut info = ShellExecuteInfoW {
@@ -812,7 +955,7 @@ pub fn relaunch(exe: &Path) {
 pub fn launch_installer(
     _setup: &Path,
     _install_dir: &Path,
-    _expect_sha256: Option<&str>,
+    _expect_sha256: &str,
 ) -> Result<LaunchOutcome, String> {
     Err("in-app installation is Windows-only".into())
 }
@@ -967,10 +1110,40 @@ mod tests {
     #[test]
     fn silent_params_put_d_equals_last_and_unquoted() {
         let p = silent_params(Path::new(r"C:\Program Files\ZipNest"));
+        let p = p.to_string_lossy().into_owned();
         assert!(p.starts_with("/S "));
         assert!(p.contains("/D=C:\\Program Files\\ZipNest"));
         assert!(!p.contains('"'), "quotes would break /D=: {p}");
         assert!(p.trim_end().ends_with("ZipNest"));
+    }
+
+    #[test]
+    fn an_apply_request_must_name_a_cached_installer_for_the_recorded_install() {
+        let root = Path::new(r"C:\Users\u\AppData\Local\ZipNest\updates");
+        let setup = root.join("0.7.0").join("ZipNest_0.7.0_x64-setup.exe");
+        let dir = Path::new(r"D:\ZipNest");
+        let sha = "ab".repeat(32);
+        let recorded = Some(r"D:\ZipNest");
+        let ok = |s: &Path, d: &Path, v: &str, h: Option<&str>, r: Option<&str>| {
+            validate_apply_request_in(s, d, v, h, r, root)
+        };
+        assert!(ok(&setup, dir, "0.7.0", Some(&sha), recorded).is_ok());
+
+        // No hash: the watcher would elevate whatever sits at that path.
+        assert!(ok(&setup, dir, "0.7.0", None, recorded).is_err());
+        // Malformed hash.
+        assert!(ok(&setup, dir, "0.7.0", Some("xyz"), recorded).is_err());
+        // An exe outside the app's download cache.
+        assert!(ok(Path::new(r"C:\Temp\evil.exe"), dir, "0.7.0", Some(&sha), recorded).is_err());
+        assert!(ok(&root.join("0.7.0").join("evil.exe"), dir, "0.7.0", Some(&sha), recorded).is_err());
+        // A different version directory than the one requested.
+        assert!(ok(&setup, dir, "0.7.1", Some(&sha), recorded).is_err());
+        // A version that escapes the cache directory.
+        assert!(ok(&setup, dir, r"..\..\evil", Some(&sha), recorded).is_err());
+        // An install directory that is not the one in the registry.
+        assert!(ok(&setup, Path::new(r"C:\Windows"), "0.7.0", Some(&sha), recorded).is_err());
+        // No recorded install (portable copy): nothing to update in place.
+        assert!(ok(&setup, dir, "0.7.0", Some(&sha), None).is_err());
     }
 
     #[test]

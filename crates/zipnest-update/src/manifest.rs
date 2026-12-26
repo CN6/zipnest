@@ -53,9 +53,15 @@ pub struct Manifest {
 
 impl Manifest {
     pub fn parse(bytes: &[u8]) -> Result<Self, UpdateError> {
-        let m: Manifest =
+        let mut m: Manifest =
             serde_json::from_slice(bytes).map_err(|e| UpdateError::Manifest(e.to_string()))?;
         m.validate()?;
+        // `validate` accepts upper-case hex, but `verify::sha256_file` always
+        // returns lower case. Normalising here means every later comparison
+        // (download reuse, ready record, watcher re-hash) sees one casing.
+        for a in &mut m.assets {
+            a.sha256.make_ascii_lowercase();
+        }
         Ok(m)
     }
 
@@ -160,6 +166,19 @@ mod tests {
         assert_eq!(m.notes("en-US"), "修好了几处解压问题。");
         m.notes_zh.clear();
         assert_eq!(m.notes("zh-CN"), "");
+    }
+
+    #[test]
+    fn an_upper_case_hash_is_normalised_to_lower_case() {
+        // `validate` accepts hex of either case; the downloader compares against
+        // `sha256_file`'s lower-case output, so parse must normalise or every
+        // download of such a manifest would fail with HashMismatch.
+        let upper = GOOD.replace("64db71098d0ce0abe713fdbd1ff7f433ec24dafb73fa246912fa3c11b4a1d865", "64DB71098D0CE0ABE713FDBD1FF7F433EC24DAFB73FA246912FA3C11B4A1D865");
+        let m = Manifest::parse(upper.as_bytes()).unwrap();
+        assert_eq!(
+            m.installer().unwrap().sha256,
+            "64db71098d0ce0abe713fdbd1ff7f433ec24dafb73fa246912fa3c11b4a1d865"
+        );
     }
 
     #[test]

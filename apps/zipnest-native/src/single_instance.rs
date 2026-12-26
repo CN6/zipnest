@@ -127,17 +127,25 @@ pub fn enqueue(req: Option<&LaunchRequest>) -> std::io::Result<()> {
     file.write_all(encode(req).as_bytes())
 }
 
-/// Take every queued request, truncating the file. Truncating before the
-/// requests are acted on is what keeps them from being replayed.
+/// Take every queued request. The queue file is renamed aside first, so a
+/// request appended by another process between reading and clearing lands in
+/// the *new* file and is read on the next call instead of being truncated
+/// away. Acting on the requests only after the rename is what keeps them from
+/// being replayed.
 pub fn take_queue() -> Vec<LaunchRequest> {
     let path = queue_path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    if text.trim().is_empty() {
+    // Unique per call: two rapid calls in one process (and another window)
+    // must not collide on the temporary name.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".take-{}-{n}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    if std::fs::rename(&path, &tmp).is_err() {
         return Vec::new();
     }
-    let _ = std::fs::write(&path, "");
+    let text = std::fs::read_to_string(&tmp).unwrap_or_default();
+    let _ = std::fs::remove_file(&tmp);
     parse_queue(&text)
 }
 

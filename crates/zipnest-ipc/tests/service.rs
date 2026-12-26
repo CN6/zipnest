@@ -980,7 +980,7 @@ fn an_update_adds_a_file_and_reports_what_it_did() {
 
     let r = svc.open_archive(archive.to_string_lossy().into(), None).unwrap();
     let job = svc
-        .update_archive(r.id, vec![added.to_string_lossy().into()], Vec::new())
+        .update_archive(r.id, vec![added.to_string_lossy().into()], Vec::new(), None)
         .unwrap();
     wait_events(&events, 10_000, |v| {
         v.iter().any(|(n, e)| n == "job_finished" && e["job_id"] == job)
@@ -1020,7 +1020,7 @@ fn an_update_removes_the_named_entry() {
     let archive = dir.join("a.zip");
     std::fs::copy(fx("plain.zip"), &archive).unwrap();
     let r = svc.open_archive(archive.to_string_lossy().into(), None).unwrap();
-    let job = svc.update_archive(r.id, Vec::new(), vec!["c.txt".into()]).unwrap();
+    let job = svc.update_archive(r.id, Vec::new(), vec!["c.txt".into()], None).unwrap();
     wait_events(&events, 10_000, |v| {
         v.iter().any(|(n, e)| n == "job_finished" && e["job_id"] == job)
     });
@@ -1046,7 +1046,7 @@ fn the_update_refuses_before_queueing_when_it_cannot_work() {
     let archive = dir.join("a.zip");
     std::fs::copy(fx("plain.zip"), &archive).unwrap();
     let r = svc.open_archive(archive.to_string_lossy().into(), None).unwrap();
-    let err = svc.update_archive(r.id, Vec::new(), Vec::new()).unwrap_err();
+    let err = svc.update_archive(r.id, Vec::new(), Vec::new(), None).unwrap_err();
     assert_eq!(err.key, "error.update_empty");
     // A path the archive does not hold: reported, not silently ignored. The
     // refusal happens inside the job (the entry list is consulted there), so
@@ -1054,7 +1054,7 @@ fn the_update_refuses_before_queueing_when_it_cannot_work() {
     let (svc, events) = service();
     let r = svc.open_archive(archive.to_string_lossy().into(), None).unwrap();
     let job = svc
-        .update_archive(r.id, Vec::new(), vec!["no-such-entry.txt".into()])
+        .update_archive(r.id, Vec::new(), vec!["no-such-entry.txt".into()], None)
         .unwrap();
     wait_events(&events, 10_000, |v| {
         v.iter().any(|(n, e)| n == "job_finished" && e["job_id"] == job)

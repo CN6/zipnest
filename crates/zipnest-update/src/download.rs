@@ -111,7 +111,7 @@ where
     // correctly; anything else is treated as absent.
     if final_path.exists() {
         if let Ok(h) = crate::verify::sha256_file(&final_path) {
-            if h == asset.sha256 {
+            if h.eq_ignore_ascii_case(&asset.sha256) {
                 on_progress(Progress {
                     done: asset.size,
                     total: asset.size,
@@ -145,7 +145,7 @@ where
                     continue;
                 }
                 let got = crate::verify::sha256_file(&part_path)?;
-                if got != asset.sha256 {
+                if !got.eq_ignore_ascii_case(&asset.sha256) {
                     last_error = UpdateError::HashMismatch {
                         source: url.clone(),
                         got,
@@ -195,6 +195,10 @@ where
         .timeout_resolve(Some(Duration::from_secs(10)))
         .max_redirects(3)
         .max_redirects_will_error(true)
+        // Real mirrors are HTTPS; a redirect down to plain HTTP is refused.
+        // The local `ZIPNEST_UPDATE_BASE` override (and the loopback test
+        // server) may be http, so it is the one exemption.
+        .https_only(!source::using_override() && !is_loopback_url(url))
         .build()
         .into();
 
@@ -208,7 +212,7 @@ where
     // length leaves such a file behind, and so does a cancel in the final read
     // cycle - which may just as well be a perfectly good download.
     if have == asset.size {
-        if crate::verify::sha256_file(part_path)? == asset.sha256 {
+        if crate::verify::sha256_file(part_path)?.eq_ignore_ascii_case(&asset.sha256) {
             return Ok(());
         }
         // Wrong contents: delete it and take the whole file again from this
@@ -396,7 +400,34 @@ impl StallWindow {
 /// failed update.
 fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if to.exists() {
-        let _ = std::fs::remove_file(to);
+        if let Err(e) = std::fs::remove_file(to) {
+            // The destination may be briefly locked (Defender, an indexer).
+            // Retry the remove alongside the rename instead of letting the
+            // rename fail against the file that is still there.
+            if e.kind() != std::io::ErrorKind::NotFound {
+                let mut delay = Duration::from_millis(500);
+                let mut removed = false;
+                for attempt in 0..3 {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                    match std::fs::remove_file(to) {
+                        Ok(()) => {
+                            removed = true;
+                            break;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            removed = true;
+                            break;
+                        }
+                        Err(_) if attempt == 2 => {}
+                        Err(_) => {}
+                    }
+                }
+                if !removed && to.exists() {
+                    return Err(e);
+                }
+            }
+        }
     }
     let mut delay = Duration::from_millis(500);
     for attempt in 0..4 {
@@ -410,6 +441,28 @@ fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `url` points at this machine's loopback interface. The loopback
+/// test server speaks plain HTTP, and a loopback connection never leaves the
+/// machine, so it is exempt from the HTTPS-only rule.
+fn is_loopback_url(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"));
+    let Some(rest) = rest else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or(host);
+    // Strip an optional port (and an IPv6 bracket form).
+    let host = if let Some(v6) = host.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host.eq_ignore_ascii_case("127.0.0.1")
 }
 
 /// Map a `ureq` error onto something the UI can say in Chinese.

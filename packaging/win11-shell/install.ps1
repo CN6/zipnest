@@ -27,7 +27,10 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$InstallDir,
-    [string]$PackageDir
+    [string]$PackageDir,
+    # Developer-mode fallback: register the loose AppxManifest.xml (unsigned)
+    # when the signed .msix is absent. Never taken by the installer.
+    [switch]$Dev
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,6 +73,14 @@ function Install-ZipNestShellPackage {
         Write-Host 'Installed the shell package in place (upgrade).'
     } catch {
         $code = $_.Exception.HResult
+        # Only "a package for this name already exists" (0x80073D06 newer
+        # version installed, 0x80073CFB same version with different content)
+        # justifies removing the old registration. Any other failure — a busy
+        # deployment service, a policy refusal, a disk error — must leave the
+        # working package alone: removing it first and then failing again would
+        # delete a context menu the user still has.
+        $conflict = ($code -eq [int32]0x80073D06) -or ($code -eq [int32]0x80073CFB)
+        if (-not $conflict) { throw }
         Write-Host ("In-place install failed (0x{0:X8}); removing the old registration and retrying." -f $code)
         Get-AppxPackage -Name 'ZipNest.Shell' -ErrorAction SilentlyContinue |
             Remove-AppxPackage -ErrorAction SilentlyContinue
@@ -83,6 +94,26 @@ if (Test-Path -LiteralPath $msix) {
     # package installs without Developer Mode. Needs an elevated shell.
     $cer = Join-Path $PackageDir 'ZipNestCodesign.cer'
     if (Test-Path -LiteralPath $cer) {
+        # Import only the certificate this build was signed with: its subject
+        # must be the ZipNest code-signing subject, and it must actually match
+        # the signer of the .msix. A swapped-in .cer would otherwise get any
+        # private key of the attacker's trusted for the whole machine.
+        $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cer)
+        if ($cert.Subject -notlike 'CN=ZipNest*') {
+            throw "Refusing to trust $cer : subject '$($cert.Subject)' is not the ZipNest signing certificate."
+        }
+        try {
+            $sig = Get-AuthenticodeSignature -LiteralPath $msix -ErrorAction Stop
+            if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
+                throw "Refusing to trust $cer : it does not match the signer of $([System.IO.Path]::GetFileName($msix))."
+            }
+        } catch {
+            if ($_.Exception.Message -like 'Refusing to trust*') { throw }
+            # Get-AuthenticodeSignature is unavailable or could not read the
+            # package (older Windows PowerShell); fall through to the subject
+            # check above rather than blocking the install.
+            Write-Host "Could not read the package signature: $($_.Exception.Message)"
+        }
         try {
             Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
         } catch {
@@ -90,7 +121,7 @@ if (Test-Path -LiteralPath $msix) {
         }
     }
     Install-ZipNestShellPackage -Path $msix -ExternalLocation $InstallDir
-} elseif (Test-Path -LiteralPath $manifest) {
+} elseif ($Dev -and (Test-Path -LiteralPath $manifest)) {
     Get-AppxPackage -Name 'ZipNest.Shell' -ErrorAction SilentlyContinue |
         Remove-AppxPackage -ErrorAction SilentlyContinue
     Add-AppxPackage -Register $manifest -ExternalLocation $InstallDir

@@ -426,6 +426,9 @@ struct DiskState {
     /// `GetStream`/`SetOperationResult`, so one slot is enough.
     test_in_flight: Mutex<Option<(String, u64)>>,
     entries: Vec<EntryMeta>, // sorted by index
+    /// `(directory, mtime)` pairs to restore after every file is written, so
+    /// creating children no longer bumps the directory's timestamp.
+    dir_mtimes: Mutex<Vec<(PathBuf, std::time::SystemTime)>>,
     quota: Mutex<ExtractQuota>,
     blocked: AtomicU8,    // BLOCK_*
     cancelled: AtomicU8,  // 1 when the user closure asked to stop
@@ -804,11 +807,13 @@ fn os_exists(p: &std::path::Path) -> bool {
 /// destination. Walking up from the entry costs one `symlink_metadata` call per
 /// path component and nothing at all for a flat archive (no parent to check).
 fn has_link_ancestor(root: &std::path::Path, path: &std::path::Path) -> bool {
+    // The root itself is checked too: a destination that is (or sits behind) a
+    // junction or symlink redirects every write beneath it, even though the
+    // lexical prefix check above passes. A real directory (the common case)
+    // fails `is_symlink` on the first `symlink_metadata` call and costs one
+    // stat.
     let mut dir = path.parent();
     while let Some(current) = dir {
-        if current == root {
-            return false;
-        }
         // `is_symlink` covers Windows symlinks *and* mount points (junctions):
         // both are name-surrogate reparse points, and both redirect a write.
         if std::fs::symlink_metadata(os_path(current))
@@ -816,6 +821,9 @@ fn has_link_ancestor(root: &std::path::Path, path: &std::path::Path) -> bool {
             .unwrap_or(false)
         {
             return true;
+        }
+        if current == root {
+            return false;
         }
         dir = current.parent();
     }
@@ -1138,6 +1146,14 @@ unsafe extern "system" fn disk_get_stream(
         // is a real failure: its files cannot land either.
         if let Err(e) = std::fs::create_dir_all(os_path(&full)) {
             return st.fail_entry(meta, "error.entry_io", Some(e.to_string()));
+        }
+        // Restore the directory's own timestamp. Files extracted into it later
+        // bump its mtime again, so the full restore happens in a final pass
+        // (newest-first) once every file has been written.
+        if let Some(mtime) = meta.mtime {
+            if let Ok(mut list) = st.dir_mtimes.lock() {
+                list.push((full.clone(), mtime));
+            }
         }
         st.account_unwritten(meta);
         return S_OK;
@@ -1479,12 +1495,14 @@ impl Listing {
         };
         Self {
             exists: true,
-            // Lowercased: the destination is a Windows filesystem, where the
-            // names are case-insensitive, and a pre-flight answer that ignored
-            // that would promise a free name the run then has to rename.
+            // Folded exactly like the planner (`fold_case`): the destination is
+            // a Windows filesystem, where `A.TXT` blocks `a.txt` and `ſ.txt`
+            // blocks `s.txt`. Lowercasing alone missed the second pair, so the
+            // pre-flight said "no conflict" and an overwrite run replaced a
+            // file the user was never asked about.
             names: rd
                 .flatten()
-                .filter_map(|e| e.file_name().to_str().map(|n| n.to_lowercase()))
+                .filter_map(|e| e.file_name().to_str().map(archive_security::fold_case))
                 .collect(),
         }
     }
@@ -1496,7 +1514,7 @@ impl Listing {
             return false;
         }
         name.and_then(|n| n.to_str())
-            .is_some_and(|n| self.names.contains(&n.to_lowercase()))
+            .is_some_and(|n| self.names.contains(&archive_security::fold_case(n)))
     }
 }
 
@@ -1543,6 +1561,7 @@ pub(crate) fn extract_to_disk(
         test_mode: opts.test_mode,
         test_in_flight: Mutex::new(None),
         entries,
+        dir_mtimes: Mutex::new(Vec::new()),
         quota: Mutex::new(ExtractQuota::new(opts.max_total_bytes)),
         blocked: AtomicU8::new(BLOCK_NONE),
         cancelled: AtomicU8::new(0),
@@ -1627,11 +1646,15 @@ pub(crate) fn extract_to_disk(
     let op_res = state.first_op_res.load(Ordering::SeqCst);
     if op_res != 0 {
         let mut err = map_op_res(op_res, password.is_some(), arc.key_verified());
-        // Test mode: no password is involved at all (an encrypted entry with
-        // no password is refused before the job starts), so a failed decode is
-        // the data being wrong — never a wrong key. Without this, CRC errors on
-        // an unencrypted archive surfaced as the generic `error.engine`.
-        if opts.test_mode && matches!(op_res, OP_DATA_ERROR | OP_CRC_ERROR) {
+        // Test mode: with no password in play a failed decode is the data being
+        // wrong — never a wrong key. Without this, CRC errors on an unencrypted
+        // archive surfaced as the generic `error.engine`. When a password *was*
+        // supplied to a format that verifies keys (ZIP), a wrong password is a
+        // wrong password and must keep asking, not be reported as corruption.
+        if opts.test_mode
+            && matches!(op_res, OP_DATA_ERROR | OP_CRC_ERROR)
+            && (password.is_none() || arc.key_verified())
+        {
             err = ZipnestError::Corrupt(Vec::new());
         }
         // 条目名单一走致命路径就会丢：下面那些 `?` 之外没人再读 `state.failed`。
@@ -1646,6 +1669,22 @@ pub(crate) fn extract_to_disk(
     }
     if hr < 0 {
         return Err(crate::error::map_hresult(hr));
+    }
+
+    // Directory timestamps last: creating a directory's children bumps its
+    // mtime, so the archive's own time is only meaningful once everything is
+    // in place. Deepest first, so setting a child does not bump its parent
+    // after the parent was restored. Best effort: a timestamp is metadata, not
+    // a reason to call a complete extraction failed.
+    if !opts.test_mode {
+        if let Ok(mut dirs) = state.dir_mtimes.lock() {
+            dirs.sort_by_key(|a| std::cmp::Reverse(a.0.components().count()));
+            for (dir, mtime) in dirs.iter() {
+                if let Ok(f) = std::fs::File::options().write(true).open(os_path(dir)) {
+                    let _ = f.set_modified(*mtime);
+                }
+            }
+        }
     }
 
     let skipped = state
@@ -1984,7 +2023,8 @@ mod tests {
 
         // No link anywhere: the entry is written normally.
         assert!(!has_link_ancestor(&root, &plain.join("a.txt")));
-        // The root itself is never treated as an escape.
+        // A real directory as the root is not an escape; the root is checked
+        // for being a link itself, and `root` is a real directory here.
         assert!(!has_link_ancestor(&root, &root.join("b.txt")));
         // A path outside the root is not "under a link" either -- the caller
         // already refuses those, and guessing here would be worse.

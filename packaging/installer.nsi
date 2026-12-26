@@ -3,7 +3,7 @@ Unicode True
 !include "MUI2.nsh"
 
 !define APPNAME "ZipNest"
-!define VERSION "0.6.0"
+!define VERSION "0.6.1"
 ; This installer is a 32-bit process, so plain $PROGRAMFILES would resolve to
 ; "C:\Program Files (x86)" on 64-bit Windows. ZipNest ships as x64, so force
 ; the 64-bit location. InstallDirRegKey below still reads HKCU\...\ZipNest's
@@ -77,7 +77,7 @@ Unicode True
 !macroend
 
 Name "${APPNAME}"
-OutFile "ZipNest_0.6.0_x64-setup.exe"
+OutFile "ZipNest_0.6.1_x64-setup.exe"
 InstallDir "${INSTDIR}"
 InstallDirRegKey HKCU "${UNINSTKEY}" "InstallLocation"
 RequestExecutionLevel admin
@@ -86,7 +86,7 @@ SetCompressor /SOLID lzma
 ; The setup exe's own version resource. Without this, right-click → 属性 →
 ; 详细信息 on the downloaded installer shows no version at all, so two downloads
 ; from different releases look identical in Explorer.
-VIProductVersion "0.6.0.0"
+VIProductVersion "0.6.1.0"
 VIAddVersionKey "ProductName" "ZipNest"
 VIAddVersionKey "FileDescription" "ZipNest 安装程序"
 VIAddVersionKey "FileVersion" "${VERSION}"
@@ -337,13 +337,18 @@ zn_copy_files:
     ; Files are missing, so this install did NOT succeed. Without this the
     ; process still exited 0 and an unattended deployment recorded a success.
     SetErrorLevel ${ZN_ERR_FILES}
+    ; Remember the failure: the registry block below must not advertise this
+    ; as the new version while the old exe is still on disk.
+    StrCpy $R4 1
     Goto zn_copy_ok
   zn_copy_ok:
 
   ; uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "ZipNest"
+  StrCmp $R4 1 zn_version_keep
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
+zn_version_keep:
   WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "ZipNest contributors"
   WriteRegStr HKCU "${UNINSTKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
@@ -444,6 +449,12 @@ zn_assoc_done:
   ; page (see the ZN_HKLM_CAPABILITIES comment) and the user always has a
   ; supported way to hand a format back to another program. Failing here is not
   ; fatal: the per-user half above is what makes ZipNest the handler.
+  ;
+  ; SetRegView 64: this is a 32-bit installer, so without it every HKLM write
+  ; below lands in SOFTWARE\WOW6432Node and the 64-bit 默认应用 page (which
+  ; reads the 64-bit view) never sees ZipNest. The uninstaller switches back
+  ; for its deletes.
+  SetRegView 64
   ClearErrors
   DetailPrint "登记系统「默认程序」条目…"
   !insertmacro ZN_HKLM_CAPABILITIES zip
@@ -455,9 +466,34 @@ zn_assoc_done:
   !insertmacro ZN_HKLM_CAPABILITIES bz2
   !insertmacro ZN_HKLM_CAPABILITIES xz
   !insertmacro ZN_HKLM_CAPABILITIES iso
+  !insertmacro ZN_HKLM_CAPABILITIES zst
+  !insertmacro ZN_HKLM_CAPABILITIES tzst
+  !insertmacro ZN_HKLM_CAPABILITIES lzma
+  !insertmacro ZN_HKLM_CAPABILITIES arj
+  !insertmacro ZN_HKLM_CAPABILITIES lzh
+  !insertmacro ZN_HKLM_CAPABILITIES xar
+  !insertmacro ZN_HKLM_CAPABILITIES cpio
+  !insertmacro ZN_HKLM_CAPABILITIES rpm
+  !insertmacro ZN_HKLM_CAPABILITIES deb
+  !insertmacro ZN_HKLM_CAPABILITIES wim
+  !insertmacro ZN_HKLM_CAPABILITIES swm
+  !insertmacro ZN_HKLM_CAPABILITIES dmg
+  !insertmacro ZN_HKLM_CAPABILITIES squashfs
+  !insertmacro ZN_HKLM_CAPABILITIES vhd
+  !insertmacro ZN_HKLM_CAPABILITIES vhdx
+  !insertmacro ZN_HKLM_CAPABILITIES udf
+  !insertmacro ZN_HKLM_CAPABILITIES apfs
+  !insertmacro ZN_HKLM_CAPABILITIES ext
+  !insertmacro ZN_HKLM_CAPABILITIES ext2
+  !insertmacro ZN_HKLM_CAPABILITIES ext3
+  !insertmacro ZN_HKLM_CAPABILITIES ext4
+  !insertmacro ZN_HKLM_CAPABILITIES vmdk
+  !insertmacro ZN_HKLM_CAPABILITIES qcow
+  !insertmacro ZN_HKLM_CAPABILITIES z
   IfErrors 0 zn_hklm_ok
     DetailPrint "系统『默认程序』条目写入被拒绝（权限或策略），不影响压缩包默认打开方式"
   zn_hklm_ok:
+  SetRegView 32
 
 ; Register the Windows 11 context menu (per-user; ignored on Windows 10).
   Call RegisterWin11Shell
@@ -542,17 +578,34 @@ Section "Uninstall"
   ; ...\Directory\Background\shell\ZipNest and the extensions' default values;
   ; --unregister-shell removes exactly those. HKCU\Software\Classes is not
   ; WOW64-redirected, so the 32-bit installer needs no SetRegView here.
-  nsExec::ExecToLog '"$INSTDIR\zipnest.exe" --unregister-shell'
-  Pop $0
-  IntCmp $0 0 zn_shell_unregistered zn_shell_unregister_failed zn_shell_unregister_failed
-zn_shell_unregister_failed:
-  ; Never abort the uninstall over this: the files below are still removed.
-  DetailPrint "右键菜单/文件关联清理失败（将记录残留项）"
+  ;
+  ; Not nsExec::ExecToLog: that blocks until the child exits, and an older
+  ; zipnest.exe left behind by a skipped file copy does not know the flag — it
+  ; opens its main window and never returns (the same hang v0.4.9 fixed for the
+  ; install side). `Exec` starts it and returns; the short wait gives a current
+  ; build time to finish its few registry writes. `--unregister-shell` was
+  ; added in v0.4.3 (major 0, minor 4), so anything older is skipped.
+  DetailPrint "清理右键菜单与文件关联…"
+  GetDLLVersion "$INSTDIR\zipnest.exe" $5 $6
+  ; IntCmpU: [equal] [less] [greater] — 0.4+ knows the flag.
+  IntCmpU $5 4 zn_shell_run zn_shell_unregister_skip zn_shell_run
+zn_shell_run:
+  Exec '"$INSTDIR\zipnest.exe" --unregister-shell'
+  Sleep 2500
+  Goto zn_shell_unregistered
+zn_shell_unregister_skip:
+  DetailPrint "zipnest.exe 版本过旧，不支持命令行清理，跳过（将记录残留项）"
 zn_shell_unregistered:
 
   ; Remove the machine-wide registration the install section added, so an
   ; uninstalled machine does not keep listing ZipNest in 设置 → 默认程序.
   ; The uninstaller inherits the installer's elevation, so HKLM is writable here.
+  ; Same 64-bit view the install section wrote (and the one the 默认应用 page
+  ; reads); the 32-bit view is cleared too for machines that ran an older build.
+  SetRegView 64
+  DeleteRegValue HKLM "Software\RegisteredApplications" "ZipNest"
+  DeleteRegKey HKLM "Software\ZipNest"
+  SetRegView 32
   DeleteRegValue HKLM "Software\RegisteredApplications" "ZipNest"
   DeleteRegKey HKLM "Software\ZipNest"
   DetailPrint "已清理系统「默认程序」条目"
@@ -586,6 +639,7 @@ zn_uninstall_drop_dirs:
   ; user drop their own files next to these, and the recursive form is scoped to
   ; these directories, never to $INSTDIR itself.
   RMDir /r "$INSTDIR\Win11Shell"   ; includes the AppX registration metadata
+  RMDir /r "$INSTDIR\Assets"
   RMDir /r "$INSTDIR\engines"
   RMDir /r "$INSTDIR\licenses"
   ; $INSTDIR itself is removed only when nothing but the app's own files is
@@ -596,6 +650,9 @@ zn_uninstall_dirs_done:
   ; Runtime state owned by the app: settings.json (and any other per-user file
   ; the app created under that folder).
   RMDir /r "$APPDATA\ZipNest"
+  ; Update cache: downloaded installers and the updater copy of the exe
+  ; (%LOCALAPPDATA%\ZipNest\{updates,updater}). Nothing there is user data.
+  RMDir /r "$LOCALAPPDATA\ZipNest"
 
   Delete "$SMPROGRAMS\ZipNest\ZipNest.lnk"
   Delete "$SMPROGRAMS\ZipNest\卸载 ZipNest.lnk"

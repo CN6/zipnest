@@ -61,6 +61,11 @@ pub struct Archive {
     /// `.docx` that is a zip), and "can this be edited" must be answered from
     /// what the engine decoded, not from the name on disk.
     clsid: Option<Guid>,
+    /// True when the engine had to be given a password just to *open* the
+    /// archive — 7z header encryption (`he=on`). The rewritten archive must
+    /// keep that state: dropping it exposes every file name to anyone who can
+    /// list the archive without a password.
+    header_encrypted: bool,
     _not_send: *mut (),  // keep !Send/!Sync: IInArchive is not thread-safe
 }
 
@@ -201,6 +206,7 @@ impl Archive {
             // what makes the RAR5 -> legacy-RAR fallback work. Accepting
             // S_FALSE here would return an Archive for a corrupt file.
             if hr == S_OK {
+                let header_encrypted = state.asked.load(std::sync::atomic::Ordering::SeqCst) == 1;
                 return Ok(Archive {
                     raw,
                     stream: stream.into_raw(),
@@ -209,6 +215,7 @@ impl Archive {
                     key_verified: key_verified_for(clsid),
                     source: path.to_path_buf(),
                     clsid: Some(*clsid),
+                    header_encrypted,
                     _not_send: std::ptr::null_mut(),
                 });
             }
@@ -348,6 +355,7 @@ impl Archive {
             };
             unsafe { cb.release_own() };
             if hr == S_OK {
+                let header_encrypted = state.asked.load(std::sync::atomic::Ordering::SeqCst) == 1;
                 return Ok(Archive {
                     raw,
                     stream: combined,
@@ -358,6 +366,7 @@ impl Archive {
                     key_verified: key_verified_for(clsid),
                     source: path.to_path_buf(),
                     clsid: Some(*clsid),
+                    header_encrypted,
                     _not_send: std::ptr::null_mut(),
                 });
             }
@@ -455,28 +464,33 @@ impl Archive {
                 let path = path_pv.take_bstr().unwrap_or_default();
                 path_pv.clear();
                 // kpidIsDir
-                let dir_pv = read_property(vt, self.raw, index, KPID_IS_DIR)?;
+                let mut dir_pv = read_property(vt, self.raw, index, KPID_IS_DIR)?;
                 let is_dir = dir_pv.vt == VT_BOOL && dir_pv.as_bool();
+                dir_pv.clear();
                 // kpidSize
-                let size_pv = read_property(vt, self.raw, index, KPID_SIZE)?;
+                let mut size_pv = read_property(vt, self.raw, index, KPID_SIZE)?;
                 let size = if size_pv.vt == VT_UI8 {
                     size_pv.as_u64()
                 } else {
                     0
                 };
+                size_pv.clear();
                 // kpidCRC
-                let crc_pv = read_property(vt, self.raw, index, KPID_CRC)?;
+                let mut crc_pv = read_property(vt, self.raw, index, KPID_CRC)?;
                 let crc = if crc_pv.vt == VT_UI4 {
                     Some(crc_pv.as_u64() as u32)
                 } else {
                     None
                 };
+                crc_pv.clear();
                 // kpidMTime
-                let mtime_pv = read_property(vt, self.raw, index, KPID_MTIME)?;
+                let mut mtime_pv = read_property(vt, self.raw, index, KPID_MTIME)?;
                 let mtime = mtime_pv.as_system_time();
+                mtime_pv.clear();
                 // kpidEncrypted
-                let enc_pv = read_property(vt, self.raw, index, KPID_ENCRYPTED)?;
+                let mut enc_pv = read_property(vt, self.raw, index, KPID_ENCRYPTED)?;
                 let encrypted = enc_pv.vt == VT_BOOL && enc_pv.as_bool();
+                enc_pv.clear();
                 out.push(ArchiveEntry {
                     index,
                     path,
@@ -526,9 +540,15 @@ impl Archive {
     /// really a 7z or a `.docx` (a zip) is named by what it is, which is
     /// exactly what "edit this archive" has to decide on.
     ///
-    /// `None` for the multi-volume path, where the real handler is chosen per
-    /// attempt and not recorded; editing a split archive is out of scope.
+    /// `None` for the multi-volume path: editing a split archive is out of
+    /// scope (a rewrite of `.001` would be a complete single-file archive
+    /// sitting next to the stale `.002…`, and the next open would splice the
+    /// old tail onto it). Returning `None` here is what makes every caller's
+    /// "is this editable" check refuse it.
     pub fn container_name(&self) -> Option<String> {
+        if self.split.is_some() {
+            return None;
+        }
         let name = match self.clsid {
             Some(c) if c == crate::com::CLSID_FORMAT_ZIP => "zip",
             Some(c) if c == crate::com::CLSID_FORMAT_7Z => "7z",
@@ -563,6 +583,18 @@ impl Archive {
         progress: &mut dyn FnMut(&crate::types::CreateProgress) -> bool,
     ) -> Result<crate::types::ExtractedEditStats, ZipnestError> {
         crate::update::update_archive(self, dest, plan, opts, progress)
+    }
+
+    /// True when the archive's index is encrypted too (7z `he=on`): the engine
+    /// asked for a password during `Open`. An in-place rewrite must keep it.
+    pub fn header_encrypted(&self) -> bool {
+        self.header_encrypted
+    }
+
+    /// This archive was opened from a numbered volume set (`<base>.7z.001`).
+    /// Editing one in place is refused: see [`Self::container_name`].
+    pub fn is_multi_volume(&self) -> bool {
+        self.split.is_some()
     }
 
     /// The file this archive was opened from.

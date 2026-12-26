@@ -68,16 +68,20 @@ pub fn load() -> Result<&'static SevenZip, ZipnestError> {
 
 fn candidate_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
-    // 1) explicit override (dev/tests)
-    if let Ok(p) = std::env::var("SEVENZIP_DLL_PATH") {
-        if !p.is_empty() {
-            v.push(PathBuf::from(p));
-        }
-    }
-    // 2) shipped next to the exe (deployment layout)
+    // 1) shipped next to the exe (deployment layout). The shipped engine wins
+    //    over every environment variable: a process environment that could
+    //    name an arbitrary DLL to load ahead of it is a DLL-preloading hole.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             v.push(dir.join("engines").join("7z.dll"));
+        }
+    }
+    // 2) explicit override — dev/test builds only. A release build must not
+    //    let `SEVENZIP_DLL_PATH` redirect the load to an arbitrary file.
+    #[cfg(any(debug_assertions, test))]
+    if let Ok(p) = std::env::var("SEVENZIP_DLL_PATH") {
+        if !p.is_empty() {
+            v.push(PathBuf::from(p));
         }
     }
     // 3) installed system locations

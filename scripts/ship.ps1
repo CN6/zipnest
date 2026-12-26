@@ -321,6 +321,13 @@ if (-not $SkipInstalledCopy) {
     Step "install on this machine ($InstalledExe)"
     $running = Get-Process -Name 'zipnest' -ErrorAction SilentlyContinue
     if ($running) {
+        # A job in flight is killed along with the window: the installer asks
+        # before force-closing a busy ZipNest, and this script is even less
+        # polite than that. Refuse instead of silently truncating an extraction.
+        $busy = Join-Path $env:APPDATA 'ZipNest\busy'
+        if (Test-Path -LiteralPath $busy) {
+            Fail 'ZipNest is running a job (busy marker present); wait for it to finish, then re-run. Nothing was replaced.'
+        }
         Write-Host ("  closing {0} running instance(s)" -f @($running).Count)
         $running | ForEach-Object { try { $_.CloseMainWindow() | Out-Null } catch { } }
         $deadline = (Get-Date).AddSeconds(10)
@@ -491,17 +498,22 @@ if (-not $giteeTokenPath) {
         } else {
             & git remote set-url gitee $giteeUrl | Out-Null
         }
-        $push = Invoke-Native git @('push', '--force', 'gitee', 'HEAD:master', "+refs/tags/v$Version")
-        if ($push.Code -ne 0) {
-            $push.Output | Select-Object -Last 5 | ForEach-Object { Write-Host "  $_" }
-            Warn 'pushing master + tag to Gitee failed; the mirror will not update there'
-            $giteeOk = $false
-        } else {
-            Write-Host '  pushed master (update.json included) and the tag'
-        }
         # Strip the token back out of .git/config: leaving it there would put a
-        # credential in a file that gets copied and backed up.
-        & git remote set-url gitee 'https://gitee.com/zipnest/zipnest.git' | Out-Null
+        # credential in a file that gets copied and backed up. The finally block
+        # runs even when the push fails or the script is interrupted, which is
+        # exactly when the old code skipped the cleanup.
+        try {
+            $push = Invoke-Native git @('push', '--force', 'gitee', 'HEAD:master', "+refs/tags/v$Version")
+            if ($push.Code -ne 0) {
+                $push.Output | Select-Object -Last 5 | ForEach-Object { Write-Host "  $_" }
+                Warn 'pushing master + tag to Gitee failed; the mirror will not update there'
+                $giteeOk = $false
+            } else {
+                Write-Host '  pushed master (update.json included) and the tag'
+            }
+        } finally {
+            & git remote set-url gitee 'https://gitee.com/zipnest/zipnest.git' | Out-Null
+        }
     }
 
     # 3. A Gitee release with the two artifacts attached. The release must point

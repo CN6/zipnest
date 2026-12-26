@@ -270,6 +270,23 @@ pub struct CorruptSettings {
     pub detail: String,
 }
 
+/// What the last load found on disk. Only [`LoadOutcome::Loaded`] and
+/// [`LoadOutcome::Missing`] mean "defaults are the right thing to write over
+/// the file"; the other two mean the user's file is still there and must not be
+/// overwritten with defaults by the first automatic save (window geometry).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoadOutcome {
+    /// Parsed fine.
+    Loaded,
+    /// No file yet (fresh profile).
+    Missing,
+    /// The document was unparsable and has been quarantined.
+    Corrupt,
+    /// The file exists but could not be read (locked, ACL). It is left
+    /// untouched; the defaults are only a stand-in for this session.
+    Unreadable,
+}
+
 /// Settings backed by a JSON file.
 #[derive(Debug)]
 pub struct SettingsStore {
@@ -280,17 +297,27 @@ pub struct SettingsStore {
     /// later [`set`]: it records what the user lost at startup, and the UI's
     /// one-time notice is about exactly that.
     corrupted: Option<CorruptSettings>,
+    outcome: LoadOutcome,
 }
 
 impl SettingsStore {
     /// Load (or default) from `path`; nothing is written until [`set`].
     pub fn new(path: PathBuf) -> Self {
-        let (current, corrupted) = load_from(&path);
+        let (current, corrupted, outcome) = load_from(&path);
         Self {
             path,
             current,
             corrupted,
+            outcome,
         }
+    }
+
+    /// May the current in-memory settings be persisted over the file?
+    ///
+    /// False when the file exists but could not be read: writing defaults over
+    /// it would destroy preferences that were only temporarily unreachable.
+    pub fn can_persist(&self) -> bool {
+        !matches!(self.outcome, LoadOutcome::Unreadable)
     }
 
     /// `true` when the stored file could not be parsed and the defaults are in
@@ -316,6 +343,12 @@ impl SettingsStore {
 
     /// Validate + persist a patch, returning the resulting settings.
     pub fn set(&mut self, patch: SettingsPatch) -> Result<Settings, IpcError> {
+        if !self.can_persist() {
+            // The file on disk could not be read at startup and is still the
+            // user's only copy of their preferences. Refuse to replace it;
+            // the next launch may read it fine.
+            return Err(IpcError::new("error.io"));
+        }
         let mut next = self.current.clone();
         next.apply(patch)?;
         save_to(&self.path, &next).map_err(|_| IpcError::new("error.io"))?;
@@ -324,9 +357,31 @@ impl SettingsStore {
     }
 }
 
+/// Read the settings without side effects: a file that cannot be parsed
+/// yields the defaults and is **left where it is** (no quarantine, no rename).
+///
+/// `main()` needs the window geometry before the window (and therefore the
+/// `IpcService`, which owns the real `SettingsStore`) exists. Using
+/// [`SettingsStore::new`] there quarantined a corrupt file on that first read,
+/// so the store inside `IpcService` then found no file at all and the
+/// "your settings could not be read" notice never appeared. This peek leaves
+/// the quarantine to the one load that reports it.
+pub fn peek(path: &Path) -> Settings {
+    let Ok(raw) = std::fs::read(path) else {
+        return Settings::default();
+    };
+    match parse_settings(&raw) {
+        Ok(mut s) => {
+            s.sanitize();
+            s
+        }
+        Err(_) => Settings::default(),
+    }
+}
+
 /// Read `path`, returning the settings to use and — when the file had to be
 /// quarantined as unreadable — what happened.
-fn load_from(path: &Path) -> (Settings, Option<CorruptSettings>) {
+fn load_from(path: &Path) -> (Settings, Option<CorruptSettings>, LoadOutcome) {
     // Bytes first, not `read_to_string`: the two failures need opposite
     // treatment. Bytes that are not a settings document are *corruption* and
     // have to be preserved (below). A file that cannot even be opened —
@@ -337,16 +392,16 @@ fn load_from(path: &Path) -> (Settings, Option<CorruptSettings>) {
         Ok(bytes) => bytes,
         // No file at all: a fresh profile, nothing was lost.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return (Settings::default(), None);
+            return (Settings::default(), None, LoadOutcome::Missing);
         }
         // Unreadable: use defaults for now and leave the file where it is.
-        Err(_) => return (Settings::default(), None),
+        Err(_) => return (Settings::default(), None, LoadOutcome::Unreadable),
     };
 
     match parse_settings(&raw) {
         Ok(mut s) => {
             s.sanitize();
-            (s, None)
+            (s, None, LoadOutcome::Loaded)
         }
         Err(detail) => {
             // The document is unusable, so keeping it at `path` only means the
@@ -356,6 +411,7 @@ fn load_from(path: &Path) -> (Settings, Option<CorruptSettings>) {
             (
                 Settings::default(),
                 Some(CorruptSettings { backup, detail }),
+                LoadOutcome::Corrupt,
             )
         }
     }

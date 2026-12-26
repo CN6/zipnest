@@ -248,7 +248,7 @@ unsafe extern "system" fn get_stream(
     if item.is_dir {
         return S_OK;
     }
-    let file = match File::open(&item.path) {
+    let file = match File::open(crate::create::os_path(&item.path)) {
         Ok(f) => f,
         Err(e) => return record_io_error(&(*this).state, e),
     };

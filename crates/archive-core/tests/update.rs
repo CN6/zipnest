@@ -79,6 +79,7 @@ fn update_opts(fmt: UpdateFormat) -> UpdateOptions {
         level: Some(CompressionLevel::Normal),
         method: Some(CompressionMethod::Auto),
         password: None,
+        encrypt_names: false,
     }
 }
 

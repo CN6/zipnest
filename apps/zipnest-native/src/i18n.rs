@@ -170,6 +170,7 @@ static ZH: std::sync::LazyLock<HashMap<&'static str, &'static str>> = std::sync:
             "error.cancelled" => "已取消",
             "error.security_blocked" => "条目名不安全",
             "error.quota_exceeded" => "解压内容超出大小限制",
+            "error.volume_busy" => "这个位置正在被另一个 ZipNest 分卷任务使用，请稍等再试，或换个保存位置。",
             "error.entries_failed" => "有文件没能解压出来 —— 已成功的文件留在目标文件夹里，下面列出的这些没有写出来：",
             "error.archive_delete" => "解压已完成，但原压缩包删除失败（文件可能正被其他程序占用）",
             "error.delete_partial" => "「解压并删除」只能在整个压缩包一起解压时使用；原压缩包已保留",
@@ -226,6 +227,7 @@ static ZH: std::sync::LazyLock<HashMap<&'static str, &'static str>> = std::sync:
             "create.need_sources" => "先添加要打包的文件",
             "create.need_dest" => "先选择保存位置",
             "create.need_password" => "两次密码不一致",
+            "create.need_volume" => "分卷大小无效（例如 100m、1g，最小 64k）",
             "pick.all" => "所有文件",
             "pick.archives" => "压缩包",
             "format.zip" => "ZIP 压缩包 (*.zip)",
@@ -446,6 +448,7 @@ static EN: std::sync::LazyLock<HashMap<&'static str, &'static str>> = std::sync:
             "error.cancelled" => "Cancelled",
             "error.security_blocked" => "Entry name is unsafe",
             "error.quota_exceeded" => "Extracted content exceeds the size limit",
+            "error.volume_busy" => "Another ZipNest split-archive job is using this location. Wait a moment and try again, or pick a different destination.",
             "error.entries_failed" => "Some entries could not be extracted. The files that worked are in the destination; these are not:",
             "error.archive_delete" => "Extraction finished, but the source archive could not be deleted (another program may have it open)",
             "error.delete_partial" => "\"Extract and delete\" only works when extracting the whole archive; the source was kept",
@@ -502,6 +505,7 @@ static EN: std::sync::LazyLock<HashMap<&'static str, &'static str>> = std::sync:
             "create.need_sources" => "Add something to pack first",
             "create.need_dest" => "Choose where to save it",
             "create.need_password" => "The two passwords differ",
+            "create.need_volume" => "Invalid volume size (e.g. 100m or 1g; at least 64k)",
             "pick.all" => "All files",
             "pick.archives" => "Archives",
             "format.zip" => "ZIP archive (*.zip)",
@@ -633,7 +637,7 @@ mod tests {
     /// `archive-core/src/error.rs`, the IPC layer's own keys, and the shell
     /// integration warnings). `tr()` falls back to printing the key itself, so
     /// a missing one shows the user `error.io` — this list is the guard.
-    const ERROR_KEYS: [&str; 27] = [
+    const ERROR_KEYS: [&str; 32] = [
         "error.archive_delete",
         "error.cancelled",
         "error.corrupt",
@@ -661,6 +665,11 @@ mod tests {
         "error.shell.directory_menu",
         "error.shell.file_menu",
         "error.title",
+        "error.update_empty",
+        "error.update_missing_entry",
+        "error.update_nothing_to_remove",
+        "error.update_unsupported",
+        "error.volume_busy",
     ];
 
     #[test]

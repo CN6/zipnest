@@ -34,10 +34,32 @@ impl std::error::Error for SecurityViolation {}
 
 /// Windows reserved device names (matched against the first dot-segment,
 /// case-insensitively, with or without extension).
-const RESERVED: [&str; 22] = [
+///
+/// `CONIN$` / `CONOUT$` (console input/output handles) and the historical
+/// `CLOCK$` are device names too: a file created under one of these names
+/// without the verbatim `\\?\` prefix opens the device instead of a file.
+const RESERVED: [&str; 25] = [
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9", "conin$",
+    "conout$", "clock$",
 ];
+
+/// The comparison key a Windows filesystem uses for two names in one folder.
+///
+/// `to_lowercase()` alone is not the NTFS/`CompareStringOrdinal` fold: U+017F
+/// (LATIN SMALL LETTER LONG S) lowercases to itself but Windows folds it to
+/// `s`, so `ſ.txt` and `s.txt` are the *same file* on NTFS. A planner that
+/// only lowercased would give the two entries distinct paths and then let the
+/// second overwrite the first in overwrite mode, reporting two files written.
+/// Folding `ſ` to `s` on top of `to_lowercase()` closes that gap.
+pub fn fold_case(s: &str) -> String {
+    let lower = s.to_lowercase();
+    if lower.contains('\u{017F}') {
+        lower.replace('\u{017F}', "s")
+    } else {
+        lower
+    }
+}
 
 fn is_illegal(c: char) -> bool {
     matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\\') || (c as u32) < 0x20
@@ -336,7 +358,7 @@ fn blocking_component(
     let parts: Vec<&str> = path.split('/').collect();
     let n = parts.len();
     for i in 0..n {
-        let prefix = parts[..=i].join("/").to_lowercase();
+        let prefix = fold_case(&parts[..=i].join("/"));
         // A file at any ancestor level (including the whole path) means this
         // path cannot be written.
         if files.contains(&prefix) {
@@ -382,7 +404,7 @@ pub fn plan_entry_paths(entries: &[(String, bool)]) -> Vec<PlannedEntry> {
                 }
             }
         }
-        let key = path.to_lowercase();
+        let key = fold_case(&path);
         if *is_dir {
             dirs.insert(key);
         } else {
@@ -390,7 +412,7 @@ pub fn plan_entry_paths(entries: &[(String, bool)]) -> Vec<PlannedEntry> {
         }
         let parts: Vec<&str> = path.split('/').collect();
         for end in 1..parts.len() {
-            dirs.insert(parts[..end].join("/").to_lowercase());
+            dirs.insert(fold_case(&parts[..end].join("/")));
         }
         out.push(PlannedEntry {
             raw: raw.clone(),
