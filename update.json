@@ -1,19 +1,19 @@
 {
   "assets": [
     {
-      "name": "ZipNest_0.6.1_x64-setup.exe",
-      "sha256": "f3f61b6e489ef1493df90451e8c7c4bd70f8cfd368a8d751828f6182a9cd6f68",
-      "size": 6008902
+      "name": "ZipNest_0.6.2_x64-setup.exe",
+      "sha256": "5c744d9ec4e731424965f9754f0dbde0a5918f0123fc9686db6beb054592168f",
+      "size": 6013175
     },
     {
-      "name": "ZipNest_0.6.1_x64_portable.zip",
-      "sha256": "dabd56bdee632ca3fdff1813f8f6542bc04f2e33b1043c129f1d9202af5f15a5",
-      "size": 7619001
+      "name": "ZipNest_0.6.2_x64_portable.zip",
+      "sha256": "e4f959103ed21d136f35305cb37b217bcc7c745a28bec5f7f837caeb6530a5aa",
+      "size": 7626449
     }
   ],
-  "date": "2026-12-26",
+  "date": "2026-12-30",
   "min_version": "0.4.0",
-  "notes_en": "一次全面体检：修掉一批隐藏问题，关联、编辑、更新、解压都更稳了",
-  "notes_zh": "一次全面体检：修掉一批隐藏问题，关联、编辑、更新、解压都更稳了",
-  "version": "0.6.1"
+  "notes_en": "解压上限改成可选的「无限制 / 自定义」，解压前就会提醒",
+  "notes_zh": "解压上限改成可选的「无限制 / 自定义」，解压前就会提醒",
+  "version": "0.6.2"
 }
