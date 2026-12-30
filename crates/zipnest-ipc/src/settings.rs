@@ -29,6 +29,14 @@ const EXTRACT_MAX_BYTES: (u64, u64) = (1024 * 1024, 16 * 1024 * 1024 * 1024 * 10
 /// Default extract quota: large enough for real archives, small enough to stop
 /// a decompression bomb.
 const DEFAULT_MAX_EXTRACT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+/// [`Settings::max_extract_bytes`] value meaning "no limit at all".
+///
+/// Stored as this sentinel rather than `0` (a zero limit would mean "every
+/// extraction fails") or `u64::MAX` (a legal JSON number serde_json cannot
+/// round-trip, so a hand-edited file with it would fail to load and be
+/// quarantined). One past the accepted maximum can never be a real setting, so
+/// no clamp can ever produce it by accident, and JSON handling is exact.
+pub const EXTRACT_LIMIT_UNLIMITED: u64 = EXTRACT_MAX_BYTES.1 + 1;
 /// Accepted range for [`Settings::ui_zoom`].
 const UI_ZOOM: (u32, u32) = (100, 200);
 /// Accepted window size in logical points: small enough to stay usable, large
@@ -81,6 +89,11 @@ pub struct Settings {
     /// Auto-check for updates when the app starts.
     pub auto_check_update: bool,
     /// Total uncompressed bytes allowed for a single extract (zip-bomb guard).
+    ///
+    /// [`EXTRACT_LIMIT_UNLIMITED`] means the guard is off: the run is only
+    /// bounded by the disk. Any other value is a hard cap (1 MiB ..= 16 TiB),
+    /// and a run whose selected entries are already known to exceed it asks
+    /// the user before it starts (see [`Settings::extract_limit`]).
     pub max_extract_bytes: u64,
     /// Copy the archive's "mark of the web" onto every extracted file (A5).
     ///
@@ -159,7 +172,40 @@ fn invalid() -> IpcError {
     IpcError::new("error.settings.invalid")
 }
 
+/// Clamp a stored/patch extract limit into a value settings accept.
+///
+/// The "unlimited" sentinel passes through untouched; everything else is held
+/// to 1 MiB ..= 16 TiB. A value past the accepted maximum that is not exactly
+/// the sentinel becomes the maximum, not "unlimited" — a corrupted file must
+/// never silently turn the zip-bomb guard off.
+fn clamp_extract_bytes(v: u64) -> u64 {
+    if v == EXTRACT_LIMIT_UNLIMITED {
+        v
+    } else {
+        v.clamp(EXTRACT_MAX_BYTES.0, EXTRACT_MAX_BYTES.1)
+    }
+}
+
 impl Settings {
+    /// The extract size guard in effect: `None` when the user chose
+    /// "unlimited", `Some(bytes)` for a hard cap.
+    pub fn extract_limit(&self) -> Option<u64> {
+        if self.max_extract_bytes == EXTRACT_LIMIT_UNLIMITED {
+            None
+        } else {
+            Some(self.max_extract_bytes)
+        }
+    }
+
+    /// Render the extract limit the way both UIs show it: `"无限制"`/`"Unlimited"`
+    /// or a GB figure. Shared so diagnostics and the settings page never disagree.
+    pub fn extract_limit_label(&self, unlimited: &str) -> String {
+        match self.extract_limit() {
+            None => unlimited.to_string(),
+            Some(bytes) => format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0)),
+        }
+    }
+
     /// Apply a patch in place, validating enum-like fields against the known
     /// sets so an untrusted frontend can never persist a bad value.
     pub fn apply(&mut self, patch: SettingsPatch) -> Result<(), IpcError> {
@@ -199,7 +245,7 @@ impl Settings {
             self.auto_check_update = v;
         }
         if let Some(v) = patch.max_extract_bytes {
-            self.max_extract_bytes = v.clamp(EXTRACT_MAX_BYTES.0, EXTRACT_MAX_BYTES.1);
+            self.max_extract_bytes = clamp_extract_bytes(v);
         }
         if let Some(v) = patch.preserve_motw {
             self.preserve_motw = v;
@@ -239,8 +285,7 @@ impl Settings {
         self.preview_max_bytes =
             self.preview_max_bytes.clamp(PREVIEW_MAX_BYTES.0, PREVIEW_MAX_BYTES.1);
         self.ui_zoom = self.ui_zoom.clamp(UI_ZOOM.0, UI_ZOOM.1);
-        self.max_extract_bytes =
-            self.max_extract_bytes.clamp(EXTRACT_MAX_BYTES.0, EXTRACT_MAX_BYTES.1);
+        self.max_extract_bytes = clamp_extract_bytes(self.max_extract_bytes);
         self.window_width = self
             .window_width
             .map(|v| v.clamp(WINDOW_SIZE.0, WINDOW_SIZE.1));
@@ -929,6 +974,11 @@ mod tests {
     #[test]
     fn max_extract_bytes_default_and_clamp() {
         assert_eq!(Settings::default().max_extract_bytes, 64 * 1024 * 1024 * 1024);
+        assert_eq!(
+            Settings::default().extract_limit(),
+            Some(64 * 1024 * 1024 * 1024),
+            "the default is still a hard 64 GiB cap"
+        );
         let mut s = Settings::default();
         s.apply(SettingsPatch {
             max_extract_bytes: Some(0),
@@ -941,13 +991,67 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(s.max_extract_bytes, EXTRACT_MAX_BYTES.1);
+        assert_eq!(
+            s.max_extract_bytes,
+            EXTRACT_MAX_BYTES.1,
+            "a garbage huge number clamps to 16 TiB, it must not become 'unlimited'"
+        );
+        assert!(s.extract_limit().is_some());
         s.apply(SettingsPatch {
             max_extract_bytes: Some(2 * 1024 * 1024 * 1024),
             ..Default::default()
         })
         .unwrap();
         assert_eq!(s.max_extract_bytes, 2 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn unlimited_is_a_stored_value_that_survives_a_round_trip() {
+        let path = tmp_path();
+        let mut store = SettingsStore::new(path.clone());
+        store
+            .set(SettingsPatch {
+                max_extract_bytes: Some(EXTRACT_LIMIT_UNLIMITED),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(store.get().max_extract_bytes, EXTRACT_LIMIT_UNLIMITED);
+        assert_eq!(store.get().extract_limit(), None);
+        assert_eq!(store.get().extract_limit_label("Unlimited"), "Unlimited");
+        // Re-read from disk: the sentinel is a plain JSON integer, no float
+        // rounding, no quarantine.
+        let again = SettingsStore::new(path);
+        assert!(!again.was_reset_from_corrupt());
+        assert_eq!(again.get().max_extract_bytes, EXTRACT_LIMIT_UNLIMITED);
+        assert_eq!(again.get().extract_limit(), None);
+    }
+
+    #[test]
+    fn a_corrupt_limit_file_never_silently_disables_the_guard() {
+        let path = tmp_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // 18 TiB is not the sentinel: it must clamp to the maximum cap, not
+        // turn into "unlimited".
+        std::fs::write(
+            &path,
+            r#"{"max_extract_bytes":19791209299968}"#,
+        )
+        .unwrap();
+        let s = SettingsStore::new(path).get().clone();
+        assert_eq!(s.max_extract_bytes, EXTRACT_MAX_BYTES.1);
+        assert!(s.extract_limit().is_some());
+    }
+
+    #[test]
+    fn the_former_default_still_loads_as_a_normal_cap() {
+        // A file written by older versions holds the 64 GiB figure; it must
+        // keep meaning "64 GiB cap", not be upgraded to anything else.
+        let path = tmp_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"max_extract_bytes":68719476736}"#).unwrap();
+        let s = SettingsStore::new(path).get().clone();
+        assert_eq!(s.max_extract_bytes, 64 * 1024 * 1024 * 1024);
+        assert_eq!(s.extract_limit_label("无限"), "64.0 GB");
     }
 
     #[test]

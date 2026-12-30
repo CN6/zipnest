@@ -3,7 +3,7 @@
 
 use crate::error::IpcError;
 use crate::registry::{ArchiveRegistry, SharedArchive};
-use crate::settings::{Settings, SettingsPatch, SettingsStore};
+use crate::settings::{Settings, SettingsPatch, SettingsStore, EXTRACT_LIMIT_UNLIMITED};
 use archive_core::types::{
     CompressionLevel, CompressionMethod, CreateFormat, CreateOptions, SfxKind,
 };
@@ -787,6 +787,52 @@ impl IpcService {
         ))
     }
 
+    /// Sum of the uncompressed sizes of everything `paths` selects (an empty
+    /// list = the whole archive). This is the number the zip-bomb guard
+    /// compares against [`Settings::extract_limit`], so the UI can warn
+    /// *before* a run that is already known to cross the limit instead of
+    /// letting it copy gigabytes and then fail at the cap.
+    ///
+    /// Reads the entry list cached at open time, so it costs one pass over the
+    /// catalogue and never blocks on a running job.
+    pub fn count_extract_bytes(&self, id: u64, paths: Vec<String>) -> Result<u64, IpcError> {
+        let entries = self.cached_entries(id)?;
+        let wanted = select_entries(&entries, &paths);
+        let mut total = 0u64;
+        for e in entries.iter() {
+            if wanted.binary_search(&e.index).is_ok() {
+                total = total.saturating_add(e.size);
+            }
+        }
+        Ok(total)
+    }
+
+    /// The extract limit in effect right now: `None` = unlimited.
+    ///
+    /// Read live so a Settings-page save (or the confirm dialog's "继续并且
+    /// 解除限制") is what the next run uses.
+    pub fn extract_limit(&self) -> Option<u64> {
+        match self.settings.lock() {
+            Ok(s) => s.get().extract_limit(),
+            Err(p) => p.into_inner().get().extract_limit(),
+        }
+    }
+
+    /// Turn the extract-size guard off for this session and persist it: the
+    /// user answered "continue anyway" on a run the limit would cut short.
+    pub fn clear_extract_limit(&self) -> Result<(), IpcError> {
+        let mut store = match self.settings.lock() {
+            Ok(s) => s,
+            Err(p) => p.into_inner(),
+        };
+        store
+            .set(SettingsPatch {
+                max_extract_bytes: Some(EXTRACT_LIMIT_UNLIMITED),
+                ..Default::default()
+            })
+            .map(|_| ())
+    }
+
     /// Queue an extract job (behind any active one) and return its id.
     ///
     /// The runner holds the archive's mutex for the whole extraction, so the
@@ -842,10 +888,16 @@ impl IpcService {
         let emit = Arc::clone(&self.emit);
         let registry = Arc::clone(&self.registry);
         let (max_total_bytes, preserve_motw) = match self.settings.lock() {
-            Ok(s) => (s.get().max_extract_bytes, s.get().preserve_motw),
+            Ok(s) => (
+                s.get().extract_limit().unwrap_or(u64::MAX),
+                s.get().preserve_motw,
+            ),
             Err(p) => {
                 let g = p.into_inner();
-                (g.get().max_extract_bytes, g.get().preserve_motw)
+                (
+                    g.get().extract_limit().unwrap_or(u64::MAX),
+                    g.get().preserve_motw,
+                )
             }
         };
         let on_conflict = archive_core::OnConflict::from_policy(on_conflict.as_deref());
@@ -1268,8 +1320,8 @@ impl IpcService {
         let password = password.or_else(|| self.registry.password(id));
         let emit = Arc::clone(&self.emit);
         let max_total_bytes = match self.settings.lock() {
-            Ok(s) => s.get().max_extract_bytes,
-            Err(p) => p.into_inner().get().max_extract_bytes,
+            Ok(s) => s.get().extract_limit().unwrap_or(u64::MAX),
+            Err(p) => p.into_inner().get().extract_limit().unwrap_or(u64::MAX),
         };
 
         let job_id = self.jobs.submit("test", Box::new(move |ctx| {
@@ -2041,5 +2093,48 @@ mod tests {
         assert_eq!(err.key, "error.not_an_archive");
         svc.close_archive(id);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 解压前就能算出「这次要写多少字节」：整包、单个文件、选中的子目录，
+    /// 都和真正解压时会写出的量一致（目录条目不算字节）。
+    #[test]
+    fn count_extract_bytes_matches_the_selection() {
+        let (svc, id, base) = service_with_plain_zip("extract-bytes");
+        let whole = svc.count_extract_bytes(id, Vec::new()).unwrap();
+        assert!(whole > 0, "the fixture has content");
+        let a = svc
+            .count_extract_bytes(id, vec!["a.txt".into()])
+            .unwrap();
+        assert!(a > 0 && a <= whole);
+        // 子目录展开成目录项 + 文件，目录项是 0 字节，所以就是文件大小。
+        let sub = svc
+            .count_extract_bytes(id, vec!["sub".into()])
+            .unwrap();
+        assert!(sub > 0);
+        // 整包 = 各部分之和（没有重叠选择时）。
+        let both = svc
+            .count_extract_bytes(id, vec!["a.txt".into(), "sub".into()])
+            .unwrap();
+        assert_eq!(both, a + sub);
+        assert!(both <= whole);
+
+        svc.close_archive(id);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 上限的读写：「无限制」能被设置进去、读出来是 None，再恢复成具体值。
+    #[test]
+    fn the_extract_limit_is_read_live_and_can_be_cleared() {
+        let svc = service_with_settings("limit-live");
+        // 默认是 64 GiB 硬上限。
+        assert_eq!(svc.extract_limit(), Some(64 * 1024 * 1024 * 1024));
+        svc.clear_extract_limit().unwrap();
+        assert_eq!(svc.extract_limit(), None, "cleared limit means unlimited");
+        svc.settings_set(SettingsPatch {
+            max_extract_bytes: Some(8 * 1024 * 1024 * 1024),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(svc.extract_limit(), Some(8 * 1024 * 1024 * 1024));
     }
 }

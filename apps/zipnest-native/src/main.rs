@@ -1761,6 +1761,49 @@ struct ConflictPrompt {
     password: Option<String>,
 }
 
+/// The "this run is bigger than your extract limit" question, asked before a
+/// run whose selected entries already exceed [`Settings::extract_limit`].
+///
+/// Being asked *before* the first byte is the point: without it the run would
+/// copy the limit's worth of data and then stop with an error (v0.6.1 on a
+/// 74.8 GB archive hit the default 64 GiB after ~15 minutes of work). The
+/// answer "remove limit and continue" persists `EXTRACT_LIMIT_UNLIMITED` so the
+/// same run — and the next "解压到…" of the same archive — goes through.
+struct QuotaPrompt {
+    req: ExtractRequest,
+    password: Option<String>,
+    /// Uncompressed size of the selected entries (what will be written).
+    need_bytes: u64,
+    /// The limit in effect when the question was asked.
+    limit_bytes: u64,
+}
+
+/// Human-readable size for dialogs and notices: bytes in the unit a user
+/// thinks in (GB above 1 GiB, MB above 1 MiB, else KB).
+fn format_size(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        if bytes.is_multiple_of(1024 * 1024 * 1024) {
+            format!("{} GB", bytes / (1024 * 1024 * 1024))
+        } else {
+            format!("{:.1} GB", b / GIB)
+        }
+    } else if b >= MIB {
+        if bytes.is_multiple_of(1024 * 1024) {
+            format!("{} MB", bytes / (1024 * 1024))
+        } else {
+            format!("{:.1} MB", b / MIB)
+        }
+    } else if b >= KIB {
+        format!("{:.1} KB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// The three answers the "files already exist" question offers, in the order
 /// they are laid out next to Cancel (the row is right-to-left, so the first
 /// entry sits closest to Cancel).
@@ -1922,6 +1965,13 @@ struct App {
     /// time — including for an 询问 run with nothing to conflict with, which
     /// therefore starts without asking anything.
     conflict_prompt: Option<ConflictPrompt>,
+    /// The "this run is over your extract limit" question, when it is on
+    /// screen. Asked before a run whose size is already known to cross the
+    /// limit; `None` otherwise.
+    quota_prompt: Option<QuotaPrompt>,
+    /// Last custom extract limit the user typed (MB), remembered across the
+    /// 自定义/无限制 toggle so switching back does not lose their number.
+    extract_limit_mb_cache: Option<u64>,
     /// The extract request the running or last job belongs to, so a password
     /// refused after the job started can be answered without losing what the
     /// user picked.
@@ -2328,6 +2378,8 @@ impl App {
             archive_password: None,
             password_prompt: None,
             conflict_prompt: None,
+            quota_prompt: None,
+            extract_limit_mb_cache: None,
             last_extract: None,
             last_update: None,
             selected: Default::default(),
@@ -3057,6 +3109,7 @@ impl App {
         // instead of closing the archive the prompt is asking about.
         if self.job_running()
             || self.conflict_prompt.is_some()
+            || self.quota_prompt.is_some()
             || self.password_prompt.is_some()
         {
             self.quick_extract_queue
@@ -3072,6 +3125,7 @@ impl App {
     fn quick_extract_one(&mut self, path: &str, how: QuickExtract) {
         if self.job_running()
             || self.conflict_prompt.is_some()
+            || self.quota_prompt.is_some()
             || self.password_prompt.is_some()
         {
             // One job at a time is the app's own rule; wait for it and then
@@ -3148,6 +3202,7 @@ impl App {
         }
         if self.job_running()
             || self.conflict_prompt.is_some()
+            || self.quota_prompt.is_some()
             || self.password_prompt.is_some()
         {
             self.quick_add_queue.extend(paths);
@@ -3430,6 +3485,7 @@ impl App {
     fn drain_quick_queues(&mut self) {
         if self.job_running()
             || self.conflict_prompt.is_some()
+            || self.quota_prompt.is_some()
             || self.password_prompt.is_some()
         {
             return;
@@ -3485,6 +3541,9 @@ impl App {
         self.dir_cache.clear();
         self.mtime_cache.clear();
         self.show_extract = false;
+        // A pending question refers to the archive being closed; keep it no
+        // longer than the request it was asked about.
+        self.quota_prompt = None;
     }
 
     fn open_archive(&mut self, path: &str) {
@@ -4204,6 +4263,7 @@ impl App {
                 && !self.show_settings
                 && self.password_prompt.is_none()
                 && self.conflict_prompt.is_none()
+                && self.quota_prompt.is_none()
             {
                 // The shift state is read from `i.modifiers` (the live state
                 // for this frame), *not* from the event's own `modifiers`: the
@@ -5131,8 +5191,39 @@ impl App {
     /// `overwrite` default here would silently replace something nobody agreed
     /// to replace, which is the exact failure mode the v0.4.38 dialog existed to
     /// prevent.
-    fn request_extract(&mut self, mut req: ExtractRequest) {
+    fn request_extract(&mut self, req: ExtractRequest) {
         let password = self.archive_password.clone();
+        // Size guard first: a run already known to exceed the limit gets the
+        // question *before* anything is written, instead of failing at the cap
+        // after copying gigabytes.
+        if let Some(limit) = self.svc.extract_limit() {
+            match self
+                .svc
+                .count_extract_bytes(req.archive_id, req.sources.clone())
+            {
+                Ok(need) if need > limit => {
+                    self.quota_prompt = Some(QuotaPrompt {
+                        req,
+                        password,
+                        need_bytes: need,
+                        limit_bytes: limit,
+                    });
+                    return;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    self.error_key = Some(e.key.to_string());
+                    self.error = Some(self.t(&e.key));
+                    return;
+                }
+            }
+        }
+        self.ask_conflicts_and_start(req, password);
+    }
+
+    /// The conflict question (when there is one) and then the run itself —
+    /// shared by `request_extract` and the quota dialog's "continue anyway".
+    fn ask_conflicts_and_start(&mut self, mut req: ExtractRequest, password: Option<String>) {
         match self
             .svc
             .count_conflicts(req.archive_id, req.sources.clone(), req.dest.clone())
@@ -5151,6 +5242,105 @@ impl App {
                 self.error = Some(self.t(&e.key));
             }
         }
+    }
+
+    /// The "this run is over your extract limit" question.
+    ///
+    /// Two answers: remove the limit and continue (persisted, so the run and
+    /// the next one go through), or cancel (nothing starts, nothing changes).
+    fn quota_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut prompt) = self.quota_prompt.take() else {
+            return;
+        };
+        let mut cancel = false;
+        let mut proceed = false;
+        let title = self.t("quota.title");
+        let body = self
+            .t("quota.body")
+            .replace("{size}", &format_size(prompt.need_bytes))
+            .replace("{limit}", &format_size(prompt.limit_bytes));
+        let response = egui::Modal::new(egui::Id::unique("zipnest-quota-window"))
+            .frame(theme::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(452.0);
+                ui.horizontal(|ui| {
+                    let ink = ui.visuals().hyperlink_color;
+                    let (tile, _) =
+                        ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(
+                        tile,
+                        egui::CornerRadius::same(theme::tile_radius(34.0)),
+                        theme::tint(ink, ui.visuals().window_fill, 0.10),
+                    );
+                    p.rect_stroke(
+                        tile,
+                        egui::CornerRadius::same(theme::tile_radius(34.0)),
+                        egui::Stroke::new(
+                            1.0_f32,
+                            theme::tint(ink, ui.visuals().window_fill, 0.27),
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                    p.text(
+                        tile.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "\u{E946}",
+                        egui::FontId::proportional(17.0),
+                        ink,
+                    );
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(theme::emphasis(title.clone()).size(18.0));
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(body.clone())
+                                    .size(12.5)
+                                    .color(theme::secondary(ui)),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+                ui.add_space(20.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), theme::CONTROL_H),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if theme::outline_button(ui, &self.t("quota.cancel")).clicked() {
+                            cancel = true;
+                        }
+                        if theme::primary_button(ui, &self.t("quota.continue")).clicked() {
+                            proceed = true;
+                        }
+                    },
+                );
+            });
+        if response.backdrop_response.clicked() {
+            cancel = true;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if cancel {
+            return;
+        }
+        if proceed {
+            // Persist the "no limit" answer: the same run (and any next run of
+            // the same archive) must not be cut short by the old cap.
+            if let Err(e) = self.svc.clear_extract_limit() {
+                self.error_key = Some(e.key.to_string());
+                self.error = Some(self.t(&e.key));
+                return;
+            }
+            self.settings.max_extract_bytes = zipnest_ipc::EXTRACT_LIMIT_UNLIMITED;
+            let password = prompt.password.take();
+            self.ask_conflicts_and_start(prompt.req, password);
+            return;
+        }
+        // No answer yet (the window was simply repainted): keep asking.
+        self.quota_prompt = Some(prompt);
     }
 
     /// Put a job on screen. Every start goes through here so a timer left over
@@ -5396,24 +5586,10 @@ impl App {
                 }
                 PasswordThen::Extract(req) => {
                     self.show_extract = false;
-                    match self.begin_extract(req.clone(), Some(password)) {
-                        None => {}
-                        // The job path reports a bad password as an event, but
-                        // a refusal before the job starts comes back here.
-                        Some(key) if is_password_key(&key) => {
-                            self.password_prompt = Some(PasswordPrompt {
-                                path: prompt.path.clone(),
-                                text: String::new(),
-                                retry: true,
-                                focus: true,
-                                then: PasswordThen::Extract(req),
-                            });
-                        }
-                        Some(key) => {
-                            self.error_key = Some(key.to_string());
-                            self.error = Some(self.t(&key));
-                        }
-                    }
+                    // The run still has to pass the size guard: a big archive
+                    // unlocked by a password must get the same pre-flight
+                    // question as one that was already open.
+                    self.request_extract(req);
                 }
                 PasswordThen::Update(req) => {
                     self.start_update(req, Some(password));
@@ -6286,20 +6462,78 @@ impl App {
                                     // 同名文件怎么处理不再是一个设置项：它在
                                     // 每次开始解压时问一次（见 conflict_dialog），
                                     // 因为答案取决于这一次解压到哪里。
+                                    // 单次解压上限：三选一 —— 默认 64 GiB / 自定义（MB）/ 无限制。
+                                    // 存的是同一个 max_extract_bytes；「无限制」用
+                                    // EXTRACT_LIMIT_UNLIMITED 哨兵值表示，见 settings.rs。
                                     let label = self.t("settings.max_extract");
                                     let hint = self.t("settings.max_extract.hint");
+                                    let unlimited = zipnest_ipc::EXTRACT_LIMIT_UNLIMITED;
                                     let (_, mark) = theme::field(ui, &label, true, |ui| {
-                                        let mut mb =
-                                            self.settings.max_extract_bytes / (1024 * 1024);
-                                        if ui
-                                            .add(egui::DragValue::new(&mut mb).speed(256.0))
-                                            .changed()
-                                        {
-                                            // Real clamping happens in Settings::apply on the way out.
-                                            self.settings.max_extract_bytes =
-                                                mb.max(1).saturating_mul(1024 * 1024);
+                                        let cur = self.settings.max_extract_bytes;
+                                        let is_default = cur == 64 * 1024 * 1024 * 1024;
+                                        let is_unlimited = cur == unlimited;
+                                        // 记住上次自定义的值，切到无限制再切回来时不用重填。
+                                        if !is_default && !is_unlimited {
+                                            self.extract_limit_mb_cache =
+                                                Some((cur / (1024 * 1024)).clamp(1, 16 * 1024 * 1024));
                                         }
-                                        ui.label("MB");
+                                        // 与创建向导的分卷大小同一套 chip 控件：同一件事
+                                        // 出现在两个页面上，样子和手感要一致。
+                                        ui.horizontal(|ui| {
+                                            for (mode, key) in [
+                                                (0u8, "settings.max_extract.default"),
+                                                (1, "settings.max_extract.custom"),
+                                                (2, "settings.max_extract.unlimited"),
+                                            ] {
+                                                let sel = match mode {
+                                                    0 => is_default,
+                                                    2 => is_unlimited,
+                                                    _ => !is_default && !is_unlimited,
+                                                };
+                                                if theme::chip(ui, sel, &self.t(key)).clicked() {
+                                                    match mode {
+                                                        0 => {
+                                                            self.settings.max_extract_bytes =
+                                                                64 * 1024 * 1024 * 1024;
+                                                        }
+                                                        2 => {
+                                                            self.settings.max_extract_bytes =
+                                                                unlimited;
+                                                        }
+                                                        _ => {
+                                                            let mb = self
+                                                                .extract_limit_mb_cache
+                                                                .unwrap_or(65536);
+                                                            self.settings.max_extract_bytes =
+                                                                mb.saturating_mul(1024 * 1024);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        });
+                                        if !is_default && !is_unlimited {
+                                            let mut mb =
+                                                (cur / (1024 * 1024)).clamp(1, 16 * 1024 * 1024);
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(&mut mb)
+                                                            .speed(256.0)
+                                                            .range(1..=16 * 1024 * 1024),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    self.extract_limit_mb_cache = Some(mb);
+                                                    self.settings.max_extract_bytes =
+                                                        mb.saturating_mul(1024 * 1024);
+                                                }
+                                                ui.label("MB");
+                                                theme::hint(
+                                                    ui,
+                                                    &self.t("settings.max_extract.range"),
+                                                );
+                                            });
+                                        }
                                     });
                                     self.help_hint(ui, mark, &label, &hint);
                                     ui.add_space(theme::FIELD_GAP);
@@ -8168,6 +8402,7 @@ impl eframe::App for App {
         // next queued archive waits until it is answered.
         if !self.job_running()
             && self.conflict_prompt.is_none()
+            && self.quota_prompt.is_none()
             && self.password_prompt.is_none()
             && (!self.quick_extract_queue.is_empty() || !self.quick_add_queue.is_empty())
         {
@@ -8335,6 +8570,7 @@ impl eframe::App for App {
 
         self.extract_dialog(ctx);
         self.conflict_dialog(ctx);
+        self.quota_dialog(ctx);
         self.password_dialog(ctx);
         self.donate_dialog(ctx);
         self.help_window(ctx);
@@ -9735,6 +9971,33 @@ mod conflict_choice_tests {
     #[test]
     fn every_choice_is_translated_in_both_languages() {
         for (_, key) in CONFLICT_CHOICES {
+            assert_ne!(i18n::tr("zh-CN", key), key, "zh-CN lacks {key}");
+            assert_ne!(i18n::tr("en-US", key), key, "en-US lacks {key}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod quota_dialog_tests {
+    use super::format_size;
+    use crate::i18n;
+
+    /// 弹窗里的大小要按人话显示：整 GiB 不带小数，零头保留一位。
+    #[test]
+    fn sizes_are_shown_in_the_unit_a_user_thinks_in() {
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(512), "512 B");
+        assert_eq!(format_size(1536), "1.5 KB");
+        assert_eq!(format_size(64 * 1024 * 1024), "64 MB");
+        assert_eq!(format_size(64 * 1024 * 1024 * 1024), "64 GB");
+        // 74.80 GB 的包 = 74.8 GB 不是 74 GB。
+        assert_eq!(format_size(80_335_133_688), "74.8 GB");
+    }
+
+    /// 超限确认框的四个词条两种语言都得有。
+    #[test]
+    fn the_quota_dialog_is_translated_in_both_languages() {
+        for key in ["quota.title", "quota.body", "quota.continue", "quota.cancel"] {
             assert_ne!(i18n::tr("zh-CN", key), key, "zh-CN lacks {key}");
             assert_ne!(i18n::tr("en-US", key), key, "en-US lacks {key}");
         }

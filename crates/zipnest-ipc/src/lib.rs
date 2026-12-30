@@ -16,7 +16,7 @@ pub mod user_choice_latest;
 pub use diagnostics::{mailto_url, Diagnostics};
 pub use error::IpcError;
 pub use service::{CreateRequest, EntryDto, IpcService, OpenArchiveResult};
-pub use settings::{Settings, SettingsPatch, SettingsStore};
+pub use settings::{Settings, SettingsPatch, SettingsStore, EXTRACT_LIMIT_UNLIMITED};
 pub use shell::{AssocState, ShellApplier, ShellOptions, ShellRegisterResult};
 
 /// Whether the unpacking engine can be loaded right now.

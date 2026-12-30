@@ -83,7 +83,11 @@ pub fn render(d: &Diagnostics) -> String {
     ));
     out.push_str(&format!(
         "settings: lang={} theme={} zoom={} preview_max={} extract_max={}\n",
-        s.language, s.theme_mode, s.ui_zoom, s.preview_max_bytes, s.max_extract_bytes
+        s.language,
+        s.theme_mode,
+        s.ui_zoom,
+        s.preview_max_bytes,
+        s.extract_limit_label("unlimited")
     ));
     out.push_str(&format!(
         "engine (7z.dll): {}\n",
@@ -167,6 +171,21 @@ mod tests {
         assert!(r.contains("last error: (none)"));
         // Weird settings values must be visible, not silent.
         assert!(r.contains("zoom=125"));
+        // The extract limit is shown as a size, not a raw byte count, and the
+        // "unlimited" choice is spelled out so a maintainer can see it.
+        assert!(r.contains("extract_max=64.0 GB"), "got: {r}");
+        let mut unlimited = settings();
+        unlimited.max_extract_bytes = crate::EXTRACT_LIMIT_UNLIMITED;
+        let r = render(&Diagnostics {
+            version: "0.4.9".into(),
+            os: "Windows 10.0.26100 (x86_64)".into(),
+            exe: "zipnest.exe".into(),
+            profile_dir: None,
+            engine_ok: true,
+            settings: unlimited,
+            last_error: None,
+        });
+        assert!(r.contains("extract_max=unlimited"), "got: {r}");
     }
 
     #[test]
